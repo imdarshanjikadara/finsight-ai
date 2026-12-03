@@ -1,7 +1,7 @@
 """Ingestion pipeline: SEC EDGAR (extract) -> clean facts (transform) -> DuckDB (load)."""
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import duckdb
 
@@ -51,6 +51,13 @@ DEFAULT_TICKERS = [
 ]
 
 
+# Tickers whose earlier history is filed under a previous legal entity (CIK).
+# Each entry was verified by hand on EDGAR (Lesson 1.8).
+PREDECESSOR_CIKS: dict[str, list[int]] = {
+    "XOM": [34088],  # Exxon Mobil Corp, before the ExxonMobil Holdings reorganization
+}
+
+
 @dataclass
 class PipelineResult:
     loaded: dict[str, int] = field(default_factory=dict)  # ticker -> facts saved
@@ -68,8 +75,10 @@ def run_pipeline(
     con: duckdb.DuckDBPyConnection,
     tickers: list[str],
     policy: Policy = DEFAULT_POLICY,
+    predecessors: dict[str, list[int]] | None = None,
 ) -> PipelineResult:
     """Fetch, clean and store facts for each ticker. One failure never stops the run."""
+    predecessors = PREDECESSOR_CIKS if predecessors is None else predecessors
     result = PipelineResult()
     ticker_map = load_ticker_map(client)
     logger.info("Loading %d companies (policy=%s)", len(tickers), policy)
@@ -82,7 +91,12 @@ def run_pipeline(
             continue
         try:
             raw = client.company_facts(cik)
-            facts = add_derived_facts(deduplicate(parse_company_facts(raw), policy=policy))
+            facts = parse_company_facts(raw)
+            # Merge history from predecessor entities, stored under the current CIK.
+            for old_cik in predecessors.get(ticker, []):
+                old_facts = parse_company_facts(client.company_facts(old_cik))
+                facts += [replace(f, cik=cik) for f in old_facts]
+            facts = add_derived_facts(deduplicate(facts, policy=policy))
             save_company(con, cik=cik, name=raw["entityName"], ticker=ticker)
             result.loaded[ticker] = replace_facts(con, cik, facts)
             logger.info("%s: saved %d facts", ticker, result.loaded[ticker])

@@ -7,6 +7,7 @@ from finsight.config import get_settings
 from finsight.data.database import connect, query
 from finsight.data.facts import METRIC_TAGS
 from finsight.data.pipeline import DEFAULT_POLICY, DEFAULT_TICKERS, run_pipeline
+from finsight.data.quality import run_all_checks
 from finsight.data.sec_client import SECClient
 
 
@@ -46,6 +47,18 @@ def cmd_coverage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_check(args: argparse.Namespace) -> int:
+    """Run data quality checks. Exit code 1 if any check finds an error."""
+    with connect(get_settings().database_path, read_only=True) as con:
+        issues = run_all_checks(con)
+
+    for issue in sorted(issues, key=lambda i: (i.severity, i.ticker)):
+        print(f"{issue.severity.upper():<8} {issue.ticker:<6} {issue.check:<18} {issue.message}")
+    errors = sum(issue.severity == "error" for issue in issues)
+    print(f"\n{errors} errors, {len(issues) - errors} warnings")
+    return 1 if errors else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="finsight", description="FinSight AI tools")
     parser.add_argument("-v", "--verbose", action="store_true", help="show debug logs")
@@ -58,6 +71,9 @@ def main(argv: list[str] | None = None) -> int:
 
     coverage = commands.add_parser("coverage", help="show which metrics each company has")
     coverage.set_defaults(func=cmd_coverage)
+
+    check = commands.add_parser("check", help="run data quality checks on the database")
+    check.set_defaults(func=cmd_check)
 
     args = parser.parse_args(argv)
     logging.basicConfig(

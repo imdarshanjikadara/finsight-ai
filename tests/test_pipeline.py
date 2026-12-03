@@ -66,3 +66,15 @@ def test_one_failing_company_does_not_stop_the_run(con):
     result = run_pipeline(FakeSECClient({1: raw_facts(1)}), con, ["BAD", "GOOD"])
     assert "GOOD" in result.loaded
     assert "SEC is down" in result.failed["BAD"]
+
+
+def test_merges_history_from_predecessor_entity(con):
+    old = raw_facts(99)  # the old entity's filing, under CIK 99
+    old["facts"]["us-gaap"]["Assets"]["units"]["USD"][0]["end"] = "2020-12-31"
+    client = FakeSECClient({1: raw_facts(1), 99: old})
+
+    result = run_pipeline(client, con, ["GOOD"], predecessors={"GOOD": [99]})
+
+    assert result.loaded == {"GOOD": 2}  # its own fact plus the inherited one
+    ciks = query(con, "SELECT DISTINCT cik FROM facts")["cik"].tolist()
+    assert ciks == [1]  # everything stored under the current CIK
