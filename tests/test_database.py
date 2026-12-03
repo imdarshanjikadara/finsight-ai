@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from finsight.data.database import connect, query, replace_facts, save_company
+from finsight.data.database import query, replace_facts, save_company
 from finsight.data.facts import FinancialFact
 
 
@@ -23,14 +23,6 @@ def make_fact(metric="revenue", value=100.0, start=date(2023, 10, 1), cik=1):
         fiscal_year=2024,
         fiscal_period="FY",
     )
-
-
-@pytest.fixture
-def con():
-    """A fresh, empty database for each test, deleted afterwards."""
-    connection = connect(":memory:")
-    yield connection  # the test runs here
-    connection.close()  # teardown: runs after the test, even if it failed
 
 
 def test_stores_facts_with_period_type(con):

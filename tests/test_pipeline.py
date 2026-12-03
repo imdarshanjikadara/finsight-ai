@@ -1,0 +1,68 @@
+"""Tests for the ingestion pipeline, using a fake SEC client."""
+
+from finsight.data.database import query
+from finsight.data.pipeline import run_pipeline
+
+
+class FakeSECClient:
+    """Has the same methods as SECClient, but returns prepared data."""
+
+    def __init__(self, facts_by_cik: dict[int, dict]):
+        self.facts_by_cik = facts_by_cik
+
+    def company_tickers(self) -> dict:
+        return {
+            "0": {"cik_str": 1, "ticker": "GOOD", "title": "Good Co"},
+            "1": {"cik_str": 2, "ticker": "BAD", "title": "Bad Co"},
+        }
+
+    def company_facts(self, cik: int) -> dict:
+        if cik not in self.facts_by_cik:
+            raise RuntimeError("SEC is down")
+        return self.facts_by_cik[cik]
+
+
+def raw_facts(cik: int) -> dict:
+    """A minimal companyfacts response with one balance-sheet fact."""
+    return {
+        "cik": cik,
+        "entityName": f"Company {cik}",
+        "facts": {
+            "us-gaap": {
+                "Assets": {
+                    "units": {
+                        "USD": [
+                            {
+                                "end": "2024-12-31",
+                                "val": 500,
+                                "accn": "A-1",
+                                "fy": 2024,
+                                "fp": "FY",
+                                "form": "10-K",
+                                "filed": "2025-02-01",
+                            }
+                        ]
+                    }
+                }
+            }
+        },
+    }
+
+
+def test_loads_tickers_case_insensitively(con):
+    result = run_pipeline(FakeSECClient({1: raw_facts(1)}), con, ["good"])
+    assert result.loaded == {"GOOD": 1}
+    assert query(con, "SELECT ticker FROM companies")["ticker"].tolist() == ["GOOD"]
+
+
+def test_unknown_ticker_is_reported_not_fatal(con):
+    result = run_pipeline(FakeSECClient({1: raw_facts(1)}), con, ["GOOD", "NOPE"])
+    assert "GOOD" in result.loaded
+    assert result.failed == {"NOPE": "unknown ticker"}
+
+
+def test_one_failing_company_does_not_stop_the_run(con):
+    # BAD comes first and fails; GOOD must still load.
+    result = run_pipeline(FakeSECClient({1: raw_facts(1)}), con, ["BAD", "GOOD"])
+    assert "GOOD" in result.loaded
+    assert "SEC is down" in result.failed["BAD"]

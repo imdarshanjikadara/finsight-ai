@@ -1,0 +1,74 @@
+"""Command-line interface. Try: uv run finsight --help"""
+
+import argparse
+import logging
+
+from finsight.config import get_settings
+from finsight.data.database import connect, query
+from finsight.data.facts import METRIC_TAGS
+from finsight.data.pipeline import DEFAULT_POLICY, DEFAULT_TICKERS, run_pipeline
+from finsight.data.sec_client import SECClient
+
+
+def cmd_ingest(args: argparse.Namespace) -> int:
+    """Download SEC data for the given tickers into the local database."""
+    with SECClient() as client, connect(get_settings().database_path) as con:
+        result = run_pipeline(client, con, args.tickers, policy=args.policy)
+
+    print(f"\nLoaded {len(result.loaded)} companies, {sum(result.loaded.values()):,} facts.")
+    for ticker, reason in result.failed.items():
+        print(f"  FAILED {ticker}: {reason}")
+    return 1 if result.failed else 0  # non-zero exit code signals failure
+
+
+def cmd_coverage(args: argparse.Namespace) -> int:
+    """Show which metrics each company has reported in the last two years."""
+    with connect(get_settings().database_path, read_only=True) as con:
+        tickers = query(con, "SELECT ticker FROM companies ORDER BY ticker")["ticker"]
+        recent = query(
+            con,
+            """
+            SELECT DISTINCT c.ticker, f.metric
+            FROM facts AS f
+            JOIN companies AS c USING (cik)
+            WHERE f.period_end >= current_date - INTERVAL 2 YEAR
+            """,
+        )
+
+    all_metrics = set(METRIC_TAGS)
+    for ticker in tickers:
+        have = set(recent.loc[recent["ticker"] == ticker, "metric"])
+        missing = sorted(all_metrics - have)
+        line = f"{ticker:<6} {len(have)}/{len(all_metrics)} metrics"
+        if missing:
+            line += f"   missing: {', '.join(missing)}"
+        print(line)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="finsight", description="FinSight AI tools")
+    parser.add_argument("-v", "--verbose", action="store_true", help="show debug logs")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    ingest = commands.add_parser("ingest", help="download SEC data into the local database")
+    ingest.add_argument("--tickers", nargs="+", default=DEFAULT_TICKERS, metavar="TICKER")
+    ingest.add_argument("--policy", choices=["latest", "first_reported"], default=DEFAULT_POLICY)
+    ingest.set_defaults(func=cmd_ingest)
+
+    coverage = commands.add_parser("coverage", help="show which metrics each company has")
+    coverage.set_defaults(func=cmd_coverage)
+
+    args = parser.parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
+    )
+    if not args.verbose:
+        logging.getLogger("httpx").setLevel(logging.WARNING)  # hide per-request noise
+
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
