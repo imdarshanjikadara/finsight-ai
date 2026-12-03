@@ -1,20 +1,25 @@
 """Application settings, loaded from environment variables or the .env file."""
 
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# config.py lives in src/finsight/, so the project root is two folders up.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
     gemini_api_key: SecretStr
     sec_user_agent: str
+    database_path: Path = PROJECT_ROOT / "data" / "finsight.duckdb"
 
 
 @lru_cache
