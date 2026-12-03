@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import duckdb
 
 from finsight.data.database import replace_facts, save_company
+from finsight.data.derive import add_derived_facts
 from finsight.data.facts import Policy, deduplicate, parse_company_facts
 from finsight.data.sec_client import SECClient
 
@@ -81,7 +82,7 @@ def run_pipeline(
             continue
         try:
             raw = client.company_facts(cik)
-            facts = deduplicate(parse_company_facts(raw), policy=policy)
+            facts = add_derived_facts(deduplicate(parse_company_facts(raw), policy=policy))
             save_company(con, cik=cik, name=raw["entityName"], ticker=ticker)
             result.loaded[ticker] = replace_facts(con, cik, facts)
             logger.info("%s: saved %d facts", ticker, result.loaded[ticker])

@@ -5,19 +5,34 @@ from datetime import date
 from typing import Literal
 
 # Our metric names -> the XBRL tags that can report them, best tag first.
-# Companies use different tags for the same idea, and some switch tags over the years.
+# Fallback tags must mean (nearly) the same thing; the stored tag records which one was used.
 METRIC_TAGS: dict[str, list[str]] = {
     "revenue": [
         "RevenueFromContractWithCustomerExcludingAssessedTax",
         "Revenues",
         "SalesRevenueNet",
+        "RevenuesNetOfInterestExpense",  # banks: net revenue
     ],
-    "net_income": ["NetIncomeLoss"],
+    "net_income": [
+        "NetIncomeLoss",
+        "ProfitLoss",  # includes noncontrolling interest
+    ],
     "operating_income": ["OperatingIncomeLoss"],
     "total_assets": ["Assets"],
     "total_liabilities": ["Liabilities"],
-    "stockholders_equity": ["StockholdersEquity"],
-    "cash_and_equivalents": ["CashAndCashEquivalentsAtCarryingValue"],
+    "total_liabilities_and_equity": ["LiabilitiesAndStockholdersEquity"],
+    "stockholders_equity": [
+        "StockholdersEquity",
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    ],
+    "total_equity": [  # including noncontrolling interest; used to derive liabilities
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+        "StockholdersEquity",
+    ],
+    "cash_and_equivalents": [
+        "CashAndCashEquivalentsAtCarryingValue",
+        "CashAndDueFromBanks",  # banks
+    ],
     "operating_cash_flow": ["NetCashProvidedByUsedInOperatingActivities"],
     "eps_diluted": ["EarningsPerShareDiluted"],
 }
@@ -25,8 +40,11 @@ METRIC_TAGS: dict[str, list[str]] = {
 # Only annual and quarterly reports (and their amendments).
 ALLOWED_FORMS = {"10-K", "10-K/A", "10-Q", "10-Q/A"}
 
-# Lower number = preferred tag, e.g. "RevenueFromContract..." beats "Revenues".
-TAG_RANK = {tag: rank for tags in METRIC_TAGS.values() for rank, tag in enumerate(tags)}
+# Lower number = preferred tag, ranked separately for each metric,
+# because the same tag can serve more than one metric.
+TAG_RANK = {
+    (metric, tag): rank for metric, tags in METRIC_TAGS.items() for rank, tag in enumerate(tags)
+}
 
 Policy = Literal["first_reported", "latest"]
 
@@ -105,9 +123,11 @@ def parse_company_facts(raw: dict) -> list[FinancialFact]:
 
 def _is_better(candidate: FinancialFact, current: FinancialFact, policy: Policy) -> bool:
     """Decide whether `candidate` should replace `current` for the same period."""
+    candidate_rank = TAG_RANK[(candidate.metric, candidate.tag)]
+    current_rank = TAG_RANK[(current.metric, current.tag)]
     # 1. A preferred tag always wins.
-    if TAG_RANK[candidate.tag] != TAG_RANK[current.tag]:
-        return TAG_RANK[candidate.tag] < TAG_RANK[current.tag]
+    if candidate_rank != current_rank:
+        return candidate_rank < current_rank
     # 2. Same tag: the policy decides between earlier and later filings.
     if policy == "latest":
         return candidate.filed > current.filed
