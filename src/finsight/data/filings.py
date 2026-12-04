@@ -1,11 +1,12 @@
 """Download 10-K filings and extract their text sections (Risk Factors, MD&A, ...)."""
 
 import re
+import warnings
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 
 from finsight.data.sec_client import SECClient
 
@@ -27,6 +28,10 @@ ITEM_HEADING = re.compile(
 )
 
 MIN_SECTION_CHARS = 500  # shorter "sections" are usually a heading or a cross-reference
+
+
+# Lines that are page clutter, not content: bare page numbers and "Table of Contents" links.
+NOISE_LINE = re.compile(r"^(\d{1,3}|table of contents)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -85,14 +90,18 @@ def fetch_filing_html(client: SECClient, filing: Filing, cache_dir: Path) -> str
 
 
 def html_to_text(html: str) -> str:
-    """Turn filing HTML into plain text: one block per line, whitespace cleaned up."""
-    soup = BeautifulSoup(html, "lxml")
+    """Turn filing HTML into plain text: one block per line, clutter removed."""
+    with warnings.catch_warnings():
+        # 10-Ks are inline XBRL (XHTML). Parsing them as HTML is intentional:
+        # we only want the readable text, so this specific warning is expected.
+        warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
+        soup = BeautifulSoup(html, "lxml")
     for tag in soup(["script", "style"]):
         tag.decompose()  # remove code and styling; they aren't text
     text = soup.get_text("\n")
     text = text.replace("\xa0", " ")  # non-breaking spaces -> normal spaces
     lines = (re.sub(r"\s+", " ", line).strip() for line in text.splitlines())
-    return "\n".join(line for line in lines if line)
+    return "\n".join(line for line in lines if line and not NOISE_LINE.match(line))
 
 
 def extract_sections(text: str) -> dict[str, str]:

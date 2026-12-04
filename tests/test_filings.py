@@ -56,3 +56,8 @@ def test_extract_sections_skips_table_of_contents():
 def test_mid_sentence_references_are_not_headings():
     text = BODY.replace("Revenue grew 6%.", "As noted in Item 1A, revenue grew 6%.")
     assert "Supply chains" not in extract_sections(text)["mdna"]
+
+
+def test_html_to_text_drops_page_numbers_and_toc_links():
+    html = "<p>Revenue grew.</p><p>19</p><p>Table of Contents</p><p>Costs fell.</p>"
+    assert html_to_text(html) == "Revenue grew.\nCosts fell."

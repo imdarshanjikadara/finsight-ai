@@ -6,9 +6,22 @@ import logging
 from finsight.config import get_settings
 from finsight.data.database import connect, query
 from finsight.data.facts import METRIC_TAGS
-from finsight.data.pipeline import DEFAULT_POLICY, DEFAULT_TICKERS, run_pipeline
+from finsight.data.pipeline import (
+    DEFAULT_POLICY,
+    DEFAULT_TICKERS,
+    run_pipeline,
+    run_text_pipeline,
+)
 from finsight.data.quality import run_all_checks
 from finsight.data.sec_client import SECClient
+
+
+def _report(result, what: str) -> int:
+    """Print a pipeline summary and return the exit code."""
+    print(f"\nLoaded {len(result.loaded)} companies, {sum(result.loaded.values()):,} {what}.")
+    for ticker, reason in result.failed.items():
+        print(f"  FAILED {ticker}: {reason}")
+    return 1 if result.failed else 0
 
 
 def cmd_ingest(args: argparse.Namespace) -> int:
@@ -19,7 +32,21 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     print(f"\nLoaded {len(result.loaded)} companies, {sum(result.loaded.values()):,} facts.")
     for ticker, reason in result.failed.items():
         print(f"  FAILED {ticker}: {reason}")
-    return 1 if result.failed else 0  # non-zero exit code signals failure
+    return _report(result, "facts")
+
+
+def cmd_ingest_text(args: argparse.Namespace) -> int:
+    """Download recent 10-K text sections into the local database."""
+    settings = get_settings()
+    with SECClient() as client, connect(settings.database_path) as con:
+        result = run_text_pipeline(
+            client,
+            con,
+            args.tickers,
+            cache_dir=settings.raw_data_dir,
+            filings_per_company=args.filings,
+        )
+    return _report(result, "filings")
 
 
 def cmd_coverage(args: argparse.Namespace) -> int:
@@ -68,6 +95,11 @@ def main(argv: list[str] | None = None) -> int:
     ingest.add_argument("--tickers", nargs="+", default=DEFAULT_TICKERS, metavar="TICKER")
     ingest.add_argument("--policy", choices=["latest", "first_reported"], default=DEFAULT_POLICY)
     ingest.set_defaults(func=cmd_ingest)
+
+    ingest_text = commands.add_parser("ingest-text", help="download 10-K text sections")
+    ingest_text.add_argument("--tickers", nargs="+", default=DEFAULT_TICKERS, metavar="TICKER")
+    ingest_text.add_argument("--filings", type=int, default=2, help="10-Ks per company")
+    ingest_text.set_defaults(func=cmd_ingest_text)
 
     coverage = commands.add_parser("coverage", help="show which metrics each company has")
     coverage.set_defaults(func=cmd_coverage)

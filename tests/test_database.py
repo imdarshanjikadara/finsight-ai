@@ -4,8 +4,9 @@ from datetime import date
 
 import pytest
 
-from finsight.data.database import query, replace_facts, save_company
+from finsight.data.database import query, replace_facts, save_company, save_filing
 from finsight.data.facts import FinancialFact
+from finsight.data.filings import Filing
 
 
 def make_fact(metric="revenue", value=100.0, start=date(2023, 10, 1), cik=1):
@@ -55,3 +56,20 @@ def test_save_company_updates_existing_row(con):
     df = query(con, "SELECT name, ticker FROM companies")
     assert len(df) == 1
     assert df["name"][0] == "New Name"
+
+
+def test_save_filing_replaces_sections(con):
+    filing = Filing(
+        cik=1,
+        accession="A-1",
+        form="10-K",
+        filed=date(2025, 2, 1),
+        report_date=date(2024, 12, 31),
+        primary_document="doc.htm",
+    )
+    save_filing(con, 1, filing, {"mdna": "old text", "risk_factors": "risks"})
+    save_filing(con, 1, filing, {"mdna": "new text"})
+
+    sections = query(con, "SELECT section, text FROM sections")
+    assert sections.to_dict("records") == [{"section": "mdna", "text": "new text"}]
+    assert query(con, "SELECT COUNT(*) AS n FROM filings")["n"][0] == 1

@@ -11,6 +11,7 @@ import duckdb
 import pandas as pd
 
 from finsight.data.facts import FinancialFact
+from finsight.data.filings import Filing
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS companies (
@@ -33,6 +34,23 @@ CREATE TABLE IF NOT EXISTS facts (
     filed          DATE    NOT NULL,
     fiscal_year    INTEGER,
     fiscal_period  VARCHAR
+);
+
+CREATE TABLE IF NOT EXISTS filings (
+    accession    VARCHAR PRIMARY KEY,
+    cik          INTEGER NOT NULL,   -- the company (its current CIK)
+    filer_cik    INTEGER NOT NULL,   -- who filed it (differs for predecessor entities)
+    form         VARCHAR NOT NULL,
+    filed        DATE    NOT NULL,
+    report_date  DATE,
+    url          VARCHAR NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sections (
+    accession  VARCHAR NOT NULL,
+    section    VARCHAR NOT NULL,     -- business, risk_factors, mdna, market_risk, full_text
+    text       VARCHAR NOT NULL,
+    PRIMARY KEY (accession, section)
 );
 """
 
@@ -97,6 +115,40 @@ def replace_facts(con: duckdb.DuckDBPyConnection, cik: int, facts: list[Financia
         con.execute("ROLLBACK")  # undo the delete too, so no half-loaded company
         raise
     return len(rows)
+
+
+def save_filing(
+    con: duckdb.DuckDBPyConnection, cik: int, filing: Filing, sections: dict[str, str]
+) -> None:
+    """Store a filing and its text sections, replacing any earlier version atomically."""
+    con.execute("BEGIN TRANSACTION")
+    try:
+        con.execute(
+            """
+            INSERT OR REPLACE INTO filings
+                (accession, cik, filer_cik, form, filed, report_date, url)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                filing.accession,
+                cik,
+                filing.cik,
+                filing.form,
+                filing.filed,
+                filing.report_date,
+                filing.url,
+            ],
+        )
+        con.execute("DELETE FROM sections WHERE accession = ?", [filing.accession])
+        for name, text in sections.items():
+            con.execute(
+                "INSERT INTO sections (accession, section, text) VALUES (?, ?, ?)",
+                [filing.accession, name, text],
+            )
+        con.execute("COMMIT")
+    except Exception:
+        con.execute("ROLLBACK")
+        raise
 
 
 def query(con: duckdb.DuckDBPyConnection, sql: str, params: list | None = None) -> pd.DataFrame:
