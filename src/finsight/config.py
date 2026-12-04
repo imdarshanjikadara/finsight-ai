@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr
     sec_user_agent: str
     database_path: Path = PROJECT_ROOT / "data" / "finsight.duckdb"
+    raw_data_dir: Path = PROJECT_ROOT / "data" / "raw"
 
 
 @lru_cache

@@ -45,8 +45,8 @@ class SECClient:
             time.sleep(self._min_interval - elapsed)
         self._last_request_time = time.monotonic()
 
-    def get_json(self, url: str) -> dict:
-        """GET a URL and return its JSON, retrying temporary failures."""
+    def _get(self, url: str) -> httpx.Response:
+        """GET a URL, retrying temporary failures. Shared by get_json and get_text."""
         for attempt in range(self._max_retries + 1):
             self._wait_for_rate_limit()
             response = self._client.get(url)
@@ -54,8 +54,16 @@ class SECClient:
                 time.sleep(2**attempt)  # exponential backoff: 1s, 2s, 4s
                 continue
             response.raise_for_status()  # raises an error for any remaining 4xx/5xx
-            return response.json()
+            return response
         raise RuntimeError("Retry loop ended without returning")  # should never happen
+
+    def get_json(self, url: str) -> dict:
+        """GET a URL and return its JSON."""
+        return self._get(url).json()
+
+    def get_text(self, url: str) -> str:
+        """GET a URL and return its body as text (e.g. a filing's HTML)."""
+        return self._get(url).text
 
     # --- Convenience methods for the endpoints we use ---
 
