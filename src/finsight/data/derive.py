@@ -17,7 +17,7 @@ Q4_METRICS = {"revenue", "net_income", "operating_income", "operating_cash_flow"
 def derive_q4(facts: list[FinancialFact]) -> list[FinancialFact]:
     """Q4 = full year - first nine months (companies don't file a Q4 10-Q)."""
     nine_months = {
-        (f.cik, f.metric, f.unit, f.period_start): f
+        (f.cik, f.metric, f.unit, f.period_start, f.tag): f
         for f in facts
         if f.metric in Q4_METRICS
         and f.period_type == "year_to_date"
@@ -27,7 +27,9 @@ def derive_q4(facts: list[FinancialFact]) -> list[FinancialFact]:
     for annual in facts:
         if annual.metric not in Q4_METRICS or annual.period_type != "annual":
             continue
-        nine = nine_months.get((annual.cik, annual.metric, annual.unit, annual.period_start))
+        nine = nine_months.get(
+            (annual.cik, annual.metric, annual.unit, annual.period_start, annual.tag)
+        )
         if nine is None:
             continue
         derived.append(

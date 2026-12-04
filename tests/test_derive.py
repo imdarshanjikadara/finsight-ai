@@ -61,3 +61,8 @@ def test_total_liabilities_derived_when_missing():
 def test_reported_liabilities_are_never_overwritten():
     reported = fact("total_liabilities", 290, None, END)
     assert derive_total_liabilities([TOTAL, EQUITY, reported]) == []
+
+
+def test_no_q4_when_annual_and_nine_months_use_different_tags():
+    nine_other_tag = fact("revenue", 70, date(2023, 10, 1), date(2024, 6, 29), tag="OtherTag")
+    assert derive_q4([ANNUAL, nine_other_tag]) == []
