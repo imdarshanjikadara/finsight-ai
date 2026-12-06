@@ -20,10 +20,38 @@ SECTIONS = {
     "7a": "market_risk",
 }
 
-# "Item 1A." / "ITEM 7 -" / "Item 7A:" at the start of a line.
-# Longer item numbers come first in the alternation, so "1a" is tried before "1".
+# Every 10-K item and the start of its official title. A real heading is "Item N"
+# FOLLOWED BY its title; a cross-reference ("see Item 7A in this report") is not.
+ITEM_TITLES = {
+    "1": r"business",
+    "1a": r"risk\s+factors",
+    "1b": r"unresolved\s+staff\s+comments",
+    "1c": r"cybersecurity",
+    "2": r"properties",
+    "3": r"legal\s+proceedings",
+    "4": r"mine\s+safety",
+    "5": r"market\s+for",
+    "6": r"(\[?reserved\]?|selected)",
+    "7": r"management.s\s+discussion",
+    "7a": r"quantitative\s+and\s+qualitative",
+    "8": r"financial\s+statements",
+    "9": r"changes\s+in\s+and\s+disagreements",
+    "9a": r"controls\s+and\s+procedures",
+    "9b": r"other\s+information",
+    "9c": r"disclosure\s+regarding\s+foreign",
+    "10": r"directors",
+    "11": r"executive\s+compensation",
+    "12": r"security\s+ownership",
+    "13": r"certain\s+relationships",
+    "14": r"principal\s+account",
+    "15": r"exhibits",
+    "16": r"form\s+10-k\s+summary",
+}
+
+# "Item 7A" at the start of a line, plus any punctuation/whitespace after it
+# (\s also matches the line breaks that inline HTML tags create).
 ITEM_HEADING = re.compile(
-    r"^\s*item\s+(1a|1b|1c|1|2|3|4|5|6|7a|7|8|9a|9b|9c|9|10|11|12|13|14|15|16)\b",
+    r"^\s*item\s+(\d{1,2}[a-c]?)\b[\s.:\-\u2013\u2014]*",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -104,19 +132,29 @@ def html_to_text(html: str) -> str:
     return "\n".join(line for line in lines if line and not NOISE_LINE.match(line))
 
 
+def _find_headings(text: str) -> list[tuple[str, int]]:
+    """(item, position) for every 'Item N' that is followed by item N's own title."""
+    headings = []
+    for match in ITEM_HEADING.finditer(text):
+        item = match.group(1).lower()
+        title = ITEM_TITLES.get(item)
+        following = text[match.end() : match.end() + 100]
+        if title and re.match(title, following, re.IGNORECASE):
+            headings.append((item, match.start()))
+    return headings
+
+
 def extract_sections(text: str) -> dict[str, str]:
     """Split a 10-K's text into the sections in SECTIONS.
 
-    Heuristic: every item heading appears at least twice, once in the table of
-    contents and once where the section really starts. The real section is the
-    LONGEST span between that heading and the next one.
+    Heuristic: each heading appears in the table of contents and where the section
+    really starts. The real section is the LONGEST span until the next heading.
     """
-    matches = list(ITEM_HEADING.finditer(text))
+    headings = _find_headings(text)
     longest: dict[str, str] = {}
-    for i, match in enumerate(matches):
-        item = match.group(1).lower()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        body = text[match.start() : end].strip()
+    for i, (item, start) in enumerate(headings):
+        end = headings[i + 1][1] if i + 1 < len(headings) else len(text)
+        body = text[start:end].strip()
         if len(body) > len(longest.get(item, "")):
             longest[item] = body
     return {

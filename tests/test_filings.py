@@ -61,3 +61,11 @@ def test_mid_sentence_references_are_not_headings():
 def test_html_to_text_drops_page_numbers_and_toc_links():
     html = "<p>Revenue grew.</p><p>19</p><p>Table of Contents</p><p>Costs fell.</p>"
     assert html_to_text(html) == "Revenue grew.\nCosts fell."
+
+
+def test_cross_reference_split_onto_its_own_line_is_not_a_heading():
+    # Inline HTML tags can put "Item 1A" at the start of a line mid-sentence.
+    text = BODY.replace("Revenue grew 6%. ", "Revenue grew 6%, see Item 1A\nin this report. ", 1)
+    sections = extract_sections(text)
+    assert sections["mdna"].count("Revenue grew") == 50  # MD&A not cut short
+    assert sections["risk_factors"].startswith("Item 1A. Risk Factors")
