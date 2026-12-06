@@ -69,3 +69,9 @@ def test_cross_reference_split_onto_its_own_line_is_not_a_heading():
     sections = extract_sections(text)
     assert sections["mdna"].count("Revenue grew") == 50  # MD&A not cut short
     assert sections["risk_factors"].startswith("Item 1A. Risk Factors")
+
+
+def test_heading_split_by_html_styling_is_still_found():
+    # Small-caps styling can split a title into pieces: "R\nISK F\nACTORS".
+    text = BODY.replace("Item 1A. Risk Factors", "Item 1A. R\nISK F\nACTORS")
+    assert "Supply chains may fail" in extract_sections(text)["risk_factors"]

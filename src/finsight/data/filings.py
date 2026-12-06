@@ -20,33 +20,41 @@ SECTIONS = {
     "7a": "market_risk",
 }
 
-# Every 10-K item and the start of its official title. A real heading is "Item N"
-# FOLLOWED BY its title; a cross-reference ("see Item 7A in this report") is not.
-ITEM_TITLES = {
-    "1": r"business",
-    "1a": r"risk\s+factors",
-    "1b": r"unresolved\s+staff\s+comments",
-    "1c": r"cybersecurity",
-    "2": r"properties",
-    "3": r"legal\s+proceedings",
-    "4": r"mine\s+safety",
-    "5": r"market\s+for",
-    "6": r"(\[?reserved\]?|selected)",
-    "7": r"management.s\s+discussion",
-    "7a": r"quantitative\s+and\s+qualitative",
-    "8": r"financial\s+statements",
-    "9": r"changes\s+in\s+and\s+disagreements",
-    "9a": r"controls\s+and\s+procedures",
-    "9b": r"other\s+information",
-    "9c": r"disclosure\s+regarding\s+foreign",
-    "10": r"directors",
-    "11": r"executive\s+compensation",
-    "12": r"security\s+ownership",
-    "13": r"certain\s+relationships",
-    "14": r"principal\s+account",
-    "15": r"exhibits",
-    "16": r"form\s+10-k\s+summary",
+# Every 10-K item and the start of its official title, as lowercase letters and digits
+# only. Titles are compared after removing spaces and punctuation, so headings split
+# by HTML styling ("R\nISK F\nACTORS") still match; cross-references ("see Item 7A
+# in this report") still don't.
+ITEM_TITLES: dict[str, tuple[str, ...]] = {
+    "1": ("business",),
+    "1a": ("riskfactors",),
+    "1b": ("unresolvedstaffcomments",),
+    "1c": ("cybersecurity",),
+    "2": ("properties",),
+    "3": ("legalproceedings",),
+    "4": ("minesafety",),
+    "5": ("marketfor",),
+    "6": ("reserved", "selected"),
+    "7": ("managementsdiscussion",),
+    "7a": ("quantitativeandqualitative",),
+    "8": ("financialstatements",),
+    "9": ("changesinanddisagreements",),
+    "9a": ("controlsandprocedures",),
+    "9b": ("otherinformation",),
+    "9c": ("disclosureregardingforeign",),
+    "10": ("directors",),
+    "11": ("executivecompensation",),
+    "12": ("securityownership",),
+    "13": ("certainrelationships",),
+    "14": ("principalaccount",),
+    "15": ("exhibits",),
+    "16": ("form10ksummary",),
 }
+
+
+def _letters(text: str) -> str:
+    """Lowercase letters and digits only: 'R\\nISK F\\nACTORS' -> 'riskfactors'."""
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
 
 # "Item 7A" at the start of a line, plus any punctuation/whitespace after it
 # (\s also matches the line breaks that inline HTML tags create).
@@ -137,9 +145,8 @@ def _find_headings(text: str) -> list[tuple[str, int]]:
     headings = []
     for match in ITEM_HEADING.finditer(text):
         item = match.group(1).lower()
-        title = ITEM_TITLES.get(item)
-        following = text[match.end() : match.end() + 100]
-        if title and re.match(title, following, re.IGNORECASE):
+        following = _letters(text[match.end() : match.end() + 150])
+        if any(following.startswith(title) for title in ITEM_TITLES.get(item, ())):
             headings.append((item, match.start()))
     return headings
 
