@@ -14,6 +14,7 @@ from finsight.data.pipeline import (
 )
 from finsight.data.quality import run_all_checks
 from finsight.data.sec_client import SECClient
+from finsight.rag.indexing import build_chunks
 
 
 def _report(result, what: str) -> int:
@@ -101,6 +102,11 @@ def main(argv: list[str] | None = None) -> int:
     ingest_text.add_argument("--filings", type=int, default=2, help="10-Ks per company")
     ingest_text.set_defaults(func=cmd_ingest_text)
 
+    chunk = commands.add_parser("chunk", help="split stored 10-K sections into chunks")
+    chunk.add_argument("--max-tokens", type=int, default=500)
+    chunk.add_argument("--min-tokens", type=int, default=30)
+    chunk.set_defaults(func=cmd_chunk)
+
     coverage = commands.add_parser("coverage", help="show which metrics each company has")
     coverage.set_defaults(func=cmd_coverage)
 
@@ -120,3 +126,11 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def cmd_chunk(args: argparse.Namespace) -> int:
+    """Split stored 10-K sections into retrieval chunks."""
+    with connect(get_settings().database_path) as con:
+        total = build_chunks(con, max_tokens=args.max_tokens, min_tokens=args.min_tokens)
+    print(f"\nBuilt {total:,} chunks.")
+    return 0

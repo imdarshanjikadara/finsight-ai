@@ -52,6 +52,17 @@ CREATE TABLE IF NOT EXISTS sections (
     text       VARCHAR NOT NULL,
     PRIMARY KEY (accession, section)
 );
+
+CREATE TABLE IF NOT EXISTS chunks (
+    chunk_id     VARCHAR PRIMARY KEY,   -- accession:section:index
+    accession    VARCHAR NOT NULL,
+    cik          INTEGER NOT NULL,
+    section      VARCHAR NOT NULL,
+    heading      VARCHAR,
+    chunk_index  INTEGER NOT NULL,
+    text         VARCHAR NOT NULL,      -- includes the context header
+    n_tokens     INTEGER NOT NULL
+);
 """
 
 FACT_COLUMNS = [
@@ -68,6 +79,18 @@ FACT_COLUMNS = [
     "filed",
     "fiscal_year",
     "fiscal_period",
+]
+
+
+CHUNK_COLUMNS = [
+    "chunk_id",
+    "accession",
+    "cik",
+    "section",
+    "heading",
+    "chunk_index",
+    "text",
+    "n_tokens",
 ]
 
 
@@ -145,6 +168,22 @@ def save_filing(
                 "INSERT INTO sections (accession, section, text) VALUES (?, ?, ?)",
                 [filing.accession, name, text],
             )
+        con.execute("COMMIT")
+    except Exception:
+        con.execute("ROLLBACK")
+        raise
+
+
+def replace_chunks(con: duckdb.DuckDBPyConnection, accession: str, rows: list[dict]) -> None:
+    """Replace all chunks of one filing, atomically."""
+    columns = ", ".join(CHUNK_COLUMNS)
+    con.execute("BEGIN TRANSACTION")
+    try:
+        con.execute("DELETE FROM chunks WHERE accession = ?", [accession])
+        if rows:
+            con.register("new_chunks", pd.DataFrame(rows, columns=CHUNK_COLUMNS))
+            con.execute(f"INSERT INTO chunks ({columns}) SELECT {columns} FROM new_chunks")
+            con.unregister("new_chunks")
         con.execute("COMMIT")
     except Exception:
         con.execute("ROLLBACK")
