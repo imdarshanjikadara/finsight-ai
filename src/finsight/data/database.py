@@ -63,6 +63,13 @@ CREATE TABLE IF NOT EXISTS chunks (
     text         VARCHAR NOT NULL,      -- includes the context header
     n_tokens     INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS embeddings (
+    chunk_id   VARCHAR PRIMARY KEY,
+    model      VARCHAR NOT NULL,   -- vectors from different models are not comparable
+    text_hash  VARCHAR NOT NULL,   -- md5 of the chunk text that was embedded
+    vector     FLOAT[] NOT NULL
+);
 """
 
 FACT_COLUMNS = [
@@ -188,6 +195,30 @@ def replace_chunks(con: duckdb.DuckDBPyConnection, accession: str, rows: list[di
     except Exception:
         con.execute("ROLLBACK")
         raise
+
+
+def save_embeddings(
+    con: duckdb.DuckDBPyConnection,
+    chunk_ids: list[str],
+    text_hashes: list[str],
+    model: str,
+    vectors,
+) -> None:
+    """Insert or update the embeddings of a batch of chunks."""
+    df = pd.DataFrame(
+        {
+            "chunk_id": chunk_ids,
+            "model": model,
+            "text_hash": text_hashes,
+            "vector": [v.tolist() for v in vectors],
+        }
+    )
+    con.register("new_embeddings", df)
+    con.execute(
+        "INSERT OR REPLACE INTO embeddings (chunk_id, model, text_hash, vector) "
+        "SELECT chunk_id, model, text_hash, vector FROM new_embeddings"
+    )
+    con.unregister("new_embeddings")
 
 
 def query(con: duckdb.DuckDBPyConnection, sql: str, params: list | None = None) -> pd.DataFrame:

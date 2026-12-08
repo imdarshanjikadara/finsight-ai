@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     sec_user_agent: str
     database_path: Path = PROJECT_ROOT / "data" / "finsight.duckdb"
     raw_data_dir: Path = PROJECT_ROOT / "data" / "raw"
+    embedding_model: str = "gemini-embedding-2"
+    embedding_dims: int = 768
+    embedding_texts_per_minute: int = 90  # free tier allows ~100; raise it once billing is on
 
 
 @lru_cache

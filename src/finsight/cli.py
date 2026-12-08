@@ -14,7 +14,8 @@ from finsight.data.pipeline import (
 )
 from finsight.data.quality import run_all_checks
 from finsight.data.sec_client import SECClient
-from finsight.rag.indexing import build_chunks
+from finsight.rag.embeddings import GeminiEmbedder
+from finsight.rag.indexing import build_chunks, embed_chunks
 
 
 def _report(result, what: str) -> int:
@@ -87,6 +88,29 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 1 if errors else 0
 
 
+def cmd_chunk(args: argparse.Namespace) -> int:
+    """Split stored 10-K sections into retrieval chunks."""
+    with connect(get_settings().database_path) as con:
+        total = build_chunks(con, max_tokens=args.max_tokens, min_tokens=args.min_tokens)
+    print(f"\nBuilt {total:,} chunks.")
+    return 0
+
+
+def cmd_embed(args: argparse.Namespace) -> int:
+    """Embed chunks that don't have an up-to-date embedding yet."""
+    settings = get_settings()
+    embedder = GeminiEmbedder(
+        settings.gemini_api_key.get_secret_value(),
+        model=settings.embedding_model,
+        dims=settings.embedding_dims,
+        texts_per_minute=settings.embedding_texts_per_minute,
+    )
+    with connect(settings.database_path) as con:
+        done = embed_chunks(con, embedder, batch_size=args.batch_size, tickers=args.tickers)
+    print(f"\nEmbedded {done:,} chunks.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="finsight", description="FinSight AI tools")
     parser.add_argument("-v", "--verbose", action="store_true", help="show debug logs")
@@ -113,6 +137,11 @@ def main(argv: list[str] | None = None) -> int:
     check = commands.add_parser("check", help="run data quality checks on the database")
     check.set_defaults(func=cmd_check)
 
+    embed = commands.add_parser("embed", help="embed chunks with the embedding model")
+    embed.add_argument("--tickers", nargs="+", metavar="TICKER", help="default: all companies")
+    embed.add_argument("--batch-size", type=int, default=50)
+    embed.set_defaults(func=cmd_embed)
+
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -126,11 +155,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-def cmd_chunk(args: argparse.Namespace) -> int:
-    """Split stored 10-K sections into retrieval chunks."""
-    with connect(get_settings().database_path) as con:
-        total = build_chunks(con, max_tokens=args.max_tokens, min_tokens=args.min_tokens)
-    print(f"\nBuilt {total:,} chunks.")
-    return 0

@@ -4,8 +4,9 @@ import logging
 
 import duckdb
 
-from finsight.data.database import query, replace_chunks
+from finsight.data.database import query, replace_chunks, save_embeddings
 from finsight.rag.chunking import DEFAULT_MAX_TOKENS, chunk_section
+from finsight.rag.embeddings import Embedder
 
 logger = logging.getLogger(__name__)
 
@@ -95,3 +96,41 @@ def build_chunks(
             ", ".join(sections),
         )
     return total
+
+
+def embed_chunks(
+    con: duckdb.DuckDBPyConnection,
+    embedder: Embedder,
+    batch_size: int = 50,
+    tickers: list[str] | None = None,
+) -> int:
+    """Embed every chunk that has no up-to-date embedding. Safe to stop and re-run."""
+    # Remove embeddings whose chunk no longer exists (e.g. after re-chunking).
+    con.execute("DELETE FROM embeddings WHERE chunk_id NOT IN (SELECT chunk_id FROM chunks)")
+
+    pending = query(
+        con,
+        """
+        SELECT k.chunk_id, k.text, md5(k.text) AS text_hash
+        FROM chunks AS k
+        JOIN companies AS c USING (cik)
+        LEFT JOIN embeddings AS e
+          ON e.chunk_id = k.chunk_id AND e.model = ? AND e.text_hash = md5(k.text)
+        WHERE e.chunk_id IS NULL                       -- no current embedding
+          AND (? IS NULL OR list_contains(?, c.ticker))
+        ORDER BY k.chunk_id
+        """,
+        [embedder.model, tickers, tickers],
+    )
+    logger.info("%d chunks need embedding", len(pending))
+
+    done = 0
+    for start in range(0, len(pending), batch_size):
+        batch = pending.iloc[start : start + batch_size]
+        vectors = embedder.embed_documents(batch["text"].tolist())
+        save_embeddings(
+            con, batch["chunk_id"].tolist(), batch["text_hash"].tolist(), embedder.model, vectors
+        )  # saved per batch: progress survives a crash
+        done += len(batch)
+        logger.info("Embedded %d / %d chunks", done, len(pending))
+    return done
