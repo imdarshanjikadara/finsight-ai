@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import textwrap
 
 from finsight.config import get_settings
 from finsight.data.database import connect, query
@@ -16,6 +17,7 @@ from finsight.data.quality import run_all_checks
 from finsight.data.sec_client import SECClient
 from finsight.rag.embeddings import GeminiEmbedder
 from finsight.rag.indexing import build_chunks, embed_chunks
+from finsight.rag.search import VectorIndex
 
 
 def _report(result, what: str) -> int:
@@ -111,6 +113,33 @@ def cmd_embed(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_search(args: argparse.Namespace) -> int:
+    """Find the chunks most relevant to a question."""
+    settings = get_settings()
+    embedder = GeminiEmbedder(
+        settings.gemini_api_key.get_secret_value(),
+        model=settings.embedding_model,
+        dims=settings.embedding_dims,
+    )
+    with connect(settings.database_path, read_only=True) as con:
+        index = VectorIndex.load(con, settings.embedding_model)
+
+    results = index.search(
+        embedder.embed_query(args.question),
+        k=args.k,
+        tickers=args.tickers,
+        sections=args.sections,
+    )
+    for rank, r in enumerate(results, start=1):
+        print(
+            f"\n[{rank}] score {r.score:.3f} | {r.ticker} | FY ending {r.report_date} "
+            f"| {r.section} | {r.heading or '-'}"
+        )
+        body = r.text.partition("\n")[2]  # skip the context header line
+        print(textwrap.shorten(body, width=400, placeholder=" ..."))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="finsight", description="FinSight AI tools")
     parser.add_argument("-v", "--verbose", action="store_true", help="show debug logs")
@@ -141,6 +170,17 @@ def main(argv: list[str] | None = None) -> int:
     embed.add_argument("--tickers", nargs="+", metavar="TICKER", help="default: all companies")
     embed.add_argument("--batch-size", type=int, default=50)
     embed.set_defaults(func=cmd_embed)
+
+    search = commands.add_parser("search", help="semantic search over 10-K chunks")
+    search.add_argument("question")
+    search.add_argument("--k", type=int, default=5, help="number of results")
+    search.add_argument("--tickers", nargs="+", metavar="TICKER")
+    search.add_argument(
+        "--sections",
+        nargs="+",
+        choices=["business", "risk_factors", "mdna", "market_risk", "full_text"],
+    )
+    search.set_defaults(func=cmd_search)
 
     args = parser.parse_args(argv)
     logging.basicConfig(
