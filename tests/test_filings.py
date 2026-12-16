@@ -75,3 +75,22 @@ def test_heading_split_by_html_styling_is_still_found():
     # Small-caps styling can split a title into pieces: "R\nISK F\nACTORS".
     text = BODY.replace("Item 1A. Risk Factors", "Item 1A. R\nISK F\nACTORS")
     assert "Supply chains may fail" in extract_sections(text)["risk_factors"]
+
+
+def test_running_page_headers_do_not_split_a_section():
+    page = "Supply chains may fail. " * 30
+    risk_factors = "\n".join(
+        [
+            "Item 1A. Risk Factors",
+            page,
+            "Item 1A. Risk Factors",
+            page,
+            "Item 1A. Risk Factors",
+            page,
+        ]
+    )
+    text = TOC + BODY.replace(
+        "Item 1A. Risk Factors\n" + "Supply chains may fail. " * 50, risk_factors
+    )
+    section = extract_sections(text)["risk_factors"]
+    assert section.count("Supply chains may fail.") == 90  # all three pages, not one

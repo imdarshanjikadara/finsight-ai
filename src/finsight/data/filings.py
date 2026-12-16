@@ -148,7 +148,14 @@ def _find_headings(text: str) -> list[tuple[str, int]]:
         following = _letters(text[match.end() : match.end() + 150])
         if any(following.startswith(title) for title in ITEM_TITLES.get(item, ())):
             headings.append((item, match.start()))
-    return headings
+    # Running page headers repeat the same item ("ITEM 1A. RISK FACTORS" on every page).
+    # Keep only the first heading of each run, so the section spans all its pages.
+    collapsed: list[tuple[str, int]] = []
+    for item, position in headings:
+        if collapsed and collapsed[-1][0] == item:
+            continue
+        collapsed.append((item, position))
+    return collapsed
 
 
 def extract_sections(text: str) -> dict[str, str]:
