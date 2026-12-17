@@ -17,7 +17,7 @@ from finsight.data.quality import run_all_checks
 from finsight.data.sec_client import SECClient
 from finsight.rag.embeddings import GeminiEmbedder
 from finsight.rag.indexing import build_chunks, embed_chunks
-from finsight.rag.search import VectorIndex
+from finsight.rag.search import ChunkIndex
 
 
 def _report(result, what: str) -> int:
@@ -116,19 +116,25 @@ def cmd_embed(args: argparse.Namespace) -> int:
 def cmd_search(args: argparse.Namespace) -> int:
     """Find the chunks most relevant to a question."""
     settings = get_settings()
-    embedder = GeminiEmbedder(
-        settings.gemini_api_key.get_secret_value(),
-        model=settings.embedding_model,
-        dims=settings.embedding_dims,
-    )
     with connect(settings.database_path, read_only=True) as con:
-        index = VectorIndex.load(con, settings.embedding_model)
+        index = ChunkIndex.load(con, settings.embedding_model)
+
+    query_vector = None
+    if args.mode != "keyword":  # keyword search needs no embedding (and costs nothing)
+        embedder = GeminiEmbedder(
+            settings.gemini_api_key.get_secret_value(),
+            model=settings.embedding_model,
+            dims=settings.embedding_dims,
+        )
+        query_vector = embedder.embed_query(args.question)
 
     results = index.search(
-        embedder.embed_query(args.question),
+        args.question,
+        query_vector,
         k=args.k,
         tickers=args.tickers,
         sections=args.sections,
+        mode=args.mode,
     )
     for rank, r in enumerate(results, start=1):
         print(
@@ -180,6 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         nargs="+",
         choices=["business", "risk_factors", "mdna", "market_risk", "full_text"],
     )
+    search.add_argument("--mode", choices=["hybrid", "vector", "keyword"], default="hybrid")
     search.set_defaults(func=cmd_search)
 
     args = parser.parse_args(argv)
