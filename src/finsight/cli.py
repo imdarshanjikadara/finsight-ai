@@ -218,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     embed.add_argument("--batch-size", type=int, default=50)
     embed.set_defaults(func=cmd_embed)
 
-    search = commands.add_parser("search", help="semantic search over 10-K chunks")
+    search = commands.add_parser("search", help="hybrid search over 10-K chunks")
     search.add_argument("question")
     search.add_argument("--k", type=int, default=5, help="number of results")
     search.add_argument("--tickers", nargs="+", metavar="TICKER")
