@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     embedding_dims: int = 768
     embedding_texts_per_minute: int = 90  # free tier allows ~100; raise it once billing is on
 
+    generation_model: str = "gemini-3.5-flash-lite"
+    # USD per 1M tokens, from Google's pricing page (Dec 2026). Used only for cost estimates.
+    generation_input_usd_per_m: float = 0.30
+    generation_output_usd_per_m: float = 2.50
+
 
 @lru_cache
 def get_settings() -> Settings:

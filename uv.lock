@@ -542,6 +542,7 @@ dependencies = [
     { name = "httpx" },
     { name = "lxml" },
     { name = "pandas" },
+    { name = "pydantic" },
     { name = "pydantic-settings" },
 ]
 
@@ -563,6 +564,7 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "lxml", specifier = ">=6.2.1" },
     { name = "pandas", specifier = ">=3.1.1" },
+    { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-settings", specifier = ">=2.16.3" },
 ]
 

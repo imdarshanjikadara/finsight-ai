@@ -16,6 +16,7 @@ from finsight.data.pipeline import (
 from finsight.data.quality import run_all_checks
 from finsight.data.sec_client import SECClient
 from finsight.rag.embeddings import GeminiEmbedder
+from finsight.rag.generation import GeminiGenerator, answer_question
 from finsight.rag.indexing import build_chunks, embed_chunks
 from finsight.rag.search import ChunkIndex
 
@@ -146,6 +147,46 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ask(args: argparse.Namespace) -> int:
+    """Answer a question from the filings, with citations and a cost estimate."""
+    settings = get_settings()
+    with connect(settings.database_path, read_only=True) as con:
+        index = ChunkIndex.load(con, settings.embedding_model)
+    key = settings.gemini_api_key.get_secret_value()
+    embedder = GeminiEmbedder(key, model=settings.embedding_model, dims=settings.embedding_dims)
+    generator = GeminiGenerator(key, model=settings.generation_model)
+
+    result = answer_question(
+        args.question,
+        index,
+        embedder,
+        generator,
+        k=args.k,
+        tickers=args.tickers,
+        sections=args.sections,
+        mode=args.mode,
+    )
+    print(f"\n{result.answer}")
+    if not result.answerable:
+        print("\n(The retrieved passages don't answer this question.)")
+    elif not result.grounded:
+        print(f"\nWARNING: citations missing or invalid {result.invalid_citations}")
+
+    if result.cited_sources:
+        print("\nSources:")
+        for n, s in result.cited_sources:
+            print(
+                f"  [{n}] {s.ticker} | FY ending {s.report_date} | {s.section} | {s.heading or '-'}"
+            )
+
+    cost = (
+        result.input_tokens * settings.generation_input_usd_per_m
+        + result.output_tokens * settings.generation_output_usd_per_m
+    ) / 1_000_000
+    print(f"\nTokens: {result.input_tokens} in, {result.output_tokens} out (about ${cost:.4f})")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="finsight", description="FinSight AI tools")
     parser.add_argument("-v", "--verbose", action="store_true", help="show debug logs")
@@ -188,6 +229,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     search.add_argument("--mode", choices=["hybrid", "vector", "keyword"], default="hybrid")
     search.set_defaults(func=cmd_search)
+
+    ask = commands.add_parser("ask", help="Answer a question with citations from the filings")
+    ask.add_argument("question")
+    ask.add_argument("--tickers", nargs="+")
+    ask.add_argument("--k", type=int, default=8)
+    ask.add_argument(
+        "--sections",
+        nargs="+",
+        choices=["business", "risk_factors", "mdna", "market_risk", "full_text"],
+    )
+    ask.add_argument("--mode", choices=["hybrid", "vector", "keyword"], default="hybrid")
+    ask.set_defaults(func=cmd_ask)
 
     args = parser.parse_args(argv)
     logging.basicConfig(
