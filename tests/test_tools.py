@@ -9,6 +9,8 @@ import pytest
 from finsight.agent.sources import SourceLog
 from finsight.agent.tools import (
     Tool,
+    calculate,
+    calculator_tools,
     execute_tool,
     filing_tools,
     financial_tools,
@@ -194,3 +196,30 @@ def test_k_is_capped(index):
 def test_filing_tool_runs_through_execute_tool(index):
     tools = {t.name: t for t in filing_tools(index, FakeEmbedder(), ["AAA", "BBB"], SourceLog())}
     assert execute_tool(tools, "search_filings", {"query": "tariffs"})["results"]
+
+
+def test_years_sent_as_strings_are_accepted(db):
+    rows = get_financials(db, "EXM", "revenue", start_year="2025", end_year="2025")["rows"]
+    assert [r["fiscal_year"] for r in rows] == [2025]
+    assert "error" in get_financials(db, "EXM", "revenue", start_year="last year")
+
+
+# --- calculate -----------------------------------------------------------------------------
+
+
+def test_calculate_returns_a_citable_result():
+    log = SourceLog()
+    out = calculate(log, "(250000 - 200000) / 200000 * 100")
+    assert (out["result"], out["source_id"]) == (25.0, "C1")
+
+
+def test_calculate_errors_are_results_and_get_no_id():
+    log = SourceLog()
+    assert "error" in calculate(log, "1 / 0")
+    assert "error" in calculate(log, "__import__('os')")
+    assert log.calculations == []
+
+
+def test_calculator_tool_runs_through_execute_tool():
+    tools = {t.name: t for t in calculator_tools(SourceLog())}
+    assert execute_tool(tools, "calculate", {"expression": "2 + 2"})["result"] == 4.0

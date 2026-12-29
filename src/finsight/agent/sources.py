@@ -6,16 +6,17 @@ from typing import Any
 
 from finsight.rag.search import SearchResult
 
-# [S1], [F2], [S1][F2] and [S1, F2]
-CITATION = re.compile(r"\[([SF]\d+(?:\s*,\s*[SF]\d+)*)\]")
+# [S1], [F2], [C1], [S1][F2] and [S1, F2]
+CITATION = re.compile(r"\[([SFC]\d+(?:\s*,\s*[SFC]\d+)*)\]")
 
 
 @dataclass
 class SourceLog:
-    """Every passage (S1, S2, ...) and financial table (F1, F2, ...) shown during one question."""
+    """Passages (S1, ...), financial tables (F1, ...) and calculations (C1, ...) of one question."""
 
     passages: list[SearchResult] = field(default_factory=list)
     tables: list[dict[str, Any]] = field(default_factory=list)
+    calculations: list[dict[str, Any]] = field(default_factory=list)
 
     def add_passage(self, result: SearchResult) -> str:
         """The passage's id. A passage seen before keeps its first id."""
@@ -29,8 +30,12 @@ class SourceLog:
         self.tables.append(description)
         return f"F{len(self.tables)}"
 
+    def add_calculation(self, expression: str, result: float) -> str:
+        self.calculations.append({"expression": expression, "result": result})
+        return f"C{len(self.calculations)}"
+
     def get(self, source_id: str) -> SearchResult | dict[str, Any] | None:
-        items = self.passages if source_id[0] == "S" else self.tables
+        items = {"S": self.passages, "F": self.tables, "C": self.calculations}[source_id[0]]
         n = int(source_id[1:])
         return items[n - 1] if 1 <= n <= len(items) else None
 

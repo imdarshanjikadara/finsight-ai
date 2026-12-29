@@ -9,7 +9,7 @@ from google import genai
 
 from finsight.agent.agent import SYSTEM_PROMPT, GeminiAgent
 from finsight.agent.sources import SourceLog, check_citations
-from finsight.agent.tools import filing_tools, financial_tools
+from finsight.agent.tools import calculator_tools, filing_tools, financial_tools
 from finsight.config import get_settings
 from finsight.data.database import connect, query
 from finsight.data.facts import METRIC_TAGS
@@ -192,6 +192,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
 def _tool_outcome(result: dict) -> str:
     if "error" in result:
         return f"ERROR {result['error']}"
+    if "expression" in result:
+        return f"{result['result']} {result['source_id']}"
     if "rows" in result:
         return f"{len(result['rows'])} rows {result.get('source_id', '')}".rstrip()
     ids = [r["source_id"] for r in result.get("results", [])]
@@ -210,7 +212,11 @@ def cmd_agent(args: argparse.Namespace) -> int:
         agent = GeminiAgent(
             genai.Client(api_key=key),
             model=args.model or settings.generation_model,
-            tools=financial_tools(con, tickers, log) + filing_tools(index, embedder, tickers, log),
+            tools=(
+                financial_tools(con, tickers, log)
+                + filing_tools(index, embedder, tickers, log)
+                + calculator_tools(log)
+            ),
             system_prompt=SYSTEM_PROMPT.format(
                 tickers=", ".join(tickers), today=date.today().isoformat()
             ),
@@ -236,10 +242,12 @@ def cmd_agent(args: argparse.Namespace) -> int:
                     f"  [{source_id}] {src.ticker} | FY ending {src.report_date} | "
                     f"{src.section} | {src.heading or '-'}"
                 )
-            else:
+            elif source_id.startswith("F"):
                 print(
                     f"  [{source_id}] SEC XBRL: {src['ticker']} {src['metric']} ({src['period']})"
                 )
+            else:
+                print(f"  [{source_id}] {src['expression']} = {src['result']}")
 
     cost = (
         result.input_tokens * settings.generation_input_usd_per_m

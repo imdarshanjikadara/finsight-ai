@@ -7,6 +7,7 @@ from typing import Any
 
 import duckdb
 
+from finsight.agent.calculator import evaluate
 from finsight.agent.sources import SourceLog
 from finsight.data.database import query
 from finsight.rag.embeddings import Embedder
@@ -58,6 +59,11 @@ def get_financials(
         return {"error": f"Unknown metric {metric!r}. Choose from: {', '.join(METRICS)}."}
     if period not in MAX_ROWS:
         return {"error": "period must be 'annual' or 'quarterly'."}
+    try:  # models sometimes send "2025" instead of 2025, whatever the schema says
+        start_year = int(start_year) if start_year is not None else None
+        end_year = int(end_year) if end_year is not None else None
+    except (TypeError, ValueError):
+        return {"error": "start_year and end_year must be whole numbers, like 2025."}
 
     flow_type = "annual" if period == "annual" else "quarter"
     rows = query(
@@ -249,3 +255,38 @@ def execute_tool(tools: dict[str, Tool], name: str, args: dict[str, Any]) -> dic
     except Exception as exc:  # never crash the agent loop; log it and let the model know
         logger.exception("Tool %s failed", name)
         return {"error": f"{name} failed: {exc}"}
+
+
+def calculate(log: SourceLog, expression: str) -> dict[str, Any]:
+    """Evaluate arithmetic exactly, and give the result an id the answer can cite."""
+    try:
+        value = evaluate(expression)
+    except (ValueError, ZeroDivisionError, OverflowError, TypeError) as exc:
+        return {"error": f"Could not calculate {expression!r}: {exc}"}
+    value = round(value, 6)
+    return {
+        "expression": expression,
+        "result": value,
+        "source_id": log.add_calculation(expression, value),
+    }
+
+
+def calculator_tools(log: SourceLog) -> list[Tool]:
+    return [
+        Tool(
+            name="calculate",
+            description=(
+                "Evaluate an arithmetic expression exactly. Use it for every calculation: "
+                "differences, growth rates, ratios, margins, averages, CAGR. Allowed: numbers, "
+                "+ - * / ** ( ), abs, round, min, max, sqrt. Write numbers without commas. "
+                "Growth %: (281724 - 245122) / 245122 * 100. "
+                "CAGR %: ((end / start) ** (1 / years) - 1) * 100."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {"expression": {"type": "string", "description": "The arithmetic"}},
+                "required": ["expression"],
+            },
+            run=lambda **kwargs: calculate(log, **kwargs),
+        )
+    ]

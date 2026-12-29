@@ -33,3 +33,10 @@ def test_check_citations_separates_real_and_invented_ids():
     log.add_passage(passage("a"))
     log.add_table({"ticker": "AAA"})
     assert check_citations("A [S1]. B [F1]. C [S7]. D [F2].", log) == (["S1", "F1"], ["S7", "F2"])
+
+
+def test_calculations_get_c_ids_and_can_be_cited():
+    log = SourceLog()
+    assert log.add_calculation("1 + 1", 2.0) == "C1"
+    assert log.get("C1") == {"expression": "1 + 1", "result": 2.0}
+    assert check_citations("Two [C1]. Three [C2].", log) == (["C1"], ["C2"])
