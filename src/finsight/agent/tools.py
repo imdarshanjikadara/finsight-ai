@@ -7,7 +7,10 @@ from typing import Any
 
 import duckdb
 
+from finsight.agent.sources import SourceLog
 from finsight.data.database import query
+from finsight.rag.embeddings import Embedder
+from finsight.rag.search import ChunkIndex
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +28,8 @@ METRICS: dict[str, str] = {
     "cash_and_equivalents": "cash and cash equivalents (balance sheet)",
 }
 MAX_ROWS = {"annual": 10, "quarterly": 12}
+SECTIONS = ["business", "risk_factors", "mdna", "market_risk", "full_text"]
+MAX_PASSAGES = 8
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,7 @@ def get_financials(
     period: str = "annual",
     start_year: int | None = None,
     end_year: int | None = None,
+    log: SourceLog | None = None,
 ) -> dict[str, Any]:
     """Reported values of one metric for one company, oldest first."""
     ticker = ticker.upper()
@@ -96,7 +102,7 @@ def get_financials(
         }
         for r in rows.iloc[::-1].itertuples()  # oldest first reads naturally
     ]
-    return {
+    result = {
         "ticker": ticker,
         "company": company["name"][0],
         "metric": metric,
@@ -105,10 +111,57 @@ def get_financials(
         "rows": values,
         "note": "fiscal_year = calendar year in which the period ends. Source: SEC XBRL data.",
     }
+    if log is not None and values:  # give the table an id the answer can cite
+        result["source_id"] = log.add_table(
+            {"ticker": ticker, "metric": metric, "period": period, "rows": len(values)}
+        )
+    return result
 
 
-def financial_tools(con: duckdb.DuckDBPyConnection, tickers: list[str]) -> list[Tool]:
-    """The tools available to the agent, bound to an open database connection."""
+def search_filings(
+    index: ChunkIndex,
+    embedder: Embedder,
+    log: SourceLog,
+    query: str,
+    tickers: list[str] | None = None,
+    sections: list[str] | None = None,
+    k: int = 5,
+) -> dict[str, Any]:
+    """The k passages from 10-K text that best match the query (hybrid search)."""
+    if not query.strip():
+        return {"error": "query must not be empty."}
+    tickers = [t.upper() for t in tickers] if tickers else None
+    known = set(index.metadata["ticker"])
+    if tickers and not set(tickers) <= known:
+        return {"error": f"Unknown ticker(s): {sorted(set(tickers) - known)}."}
+    if sections and not set(sections) <= set(SECTIONS):
+        return {"error": f"Unknown section(s). Choose from: {', '.join(SECTIONS)}."}
+
+    k = max(1, min(int(k), MAX_PASSAGES))
+    results = index.search(
+        query, embedder.embed_query(query), k=k, tickers=tickers, sections=sections
+    )
+    if not results:
+        return {"results": [], "note": "No passages matched. Try other words or fewer filters."}
+    return {
+        "results": [
+            {
+                "source_id": log.add_passage(r),
+                "company": r.ticker,
+                "fiscal_year_end": r.report_date,
+                "section": r.section,
+                "heading": r.heading,
+                "text": r.text.partition("\n")[2],  # without the context header line
+            }
+            for r in results
+        ]
+    }
+
+
+def financial_tools(
+    con: duckdb.DuckDBPyConnection, tickers: list[str], log: SourceLog | None = None
+) -> list[Tool]:
+    """The numbers tool, bound to an open database connection."""
     return [
         Tool(
             name="get_financials",
@@ -139,7 +192,47 @@ def financial_tools(con: duckdb.DuckDBPyConnection, tickers: list[str]) -> list[
                 },
                 "required": ["ticker", "metric"],
             },
-            run=lambda **kwargs: get_financials(con, **kwargs),
+            run=lambda **kwargs: get_financials(con, log=log, **kwargs),
+        )
+    ]
+
+
+def filing_tools(
+    index: ChunkIndex, embedder: Embedder, tickers: list[str], log: SourceLog
+) -> list[Tool]:
+    """The text search tool, bound to a loaded index and an embedder."""
+    return [
+        Tool(
+            name="search_filings",
+            description=(
+                "Search the text of companies' 10-K filings: business descriptions, risk "
+                "factors, management's discussion of results (MD&A) and market risk. Use it for "
+                "explanations, reasons, risks and strategy, not for numbers. Write the query "
+                "as keywords or a short phrase. Some companies have only 'full_text' (no "
+                "separate sections); if a section filter finds nothing, search without it."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "What to look for"},
+                    "tickers": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": tickers},
+                        "description": "Only these companies. Omit to search all.",
+                    },
+                    "sections": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": SECTIONS},
+                        "description": "Only these sections. Omit to search all.",
+                    },
+                    "k": {
+                        "type": "integer",
+                        "description": f"Number of passages, 1 to {MAX_PASSAGES}. Default 5.",
+                    },
+                },
+                "required": ["query"],
+            },
+            run=lambda **kwargs: search_filings(index, embedder, log, **kwargs),
         )
     ]
 

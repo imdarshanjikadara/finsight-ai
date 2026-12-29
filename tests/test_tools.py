@@ -2,11 +2,23 @@
 
 from datetime import date
 
+import numpy as np
+import pandas as pd
 import pytest
 
-from finsight.agent.tools import Tool, execute_tool, financial_tools, get_financials
+from finsight.agent.sources import SourceLog
+from finsight.agent.tools import (
+    Tool,
+    execute_tool,
+    filing_tools,
+    financial_tools,
+    get_financials,
+    search_filings,
+)
 from finsight.data.database import replace_facts, save_company
 from finsight.data.facts import FinancialFact
+from finsight.rag.embeddings import normalize
+from finsight.rag.search import ChunkIndex
 
 
 def fact(metric, value, end, start=None, unit="USD"):
@@ -106,3 +118,79 @@ def test_crashing_tool_becomes_an_error():
 
     tools = {"boom": Tool("boom", "fails", {"type": "object"}, boom)}
     assert "database is locked" in execute_tool(tools, "boom", {})["error"]
+
+
+def test_financials_get_a_citable_id_when_logged(db):
+    log = SourceLog()
+    assert get_financials(db, "EXM", "revenue", log=log)["source_id"] == "F1"
+    assert "source_id" not in get_financials(db, "ZZZ", "revenue", log=log)  # errors get none
+    assert len(log.tables) == 1
+
+
+# --- search_filings -------------------------------------------------------------------------
+
+
+class FakeEmbedder:
+    def embed_query(self, text):
+        return np.array([1.0, 0.0, 0.0], dtype=np.float32)
+
+
+@pytest.fixture
+def index():
+    metadata = pd.DataFrame(
+        {
+            "chunk_id": ["a", "b", "c"],
+            "ticker": ["AAA", "AAA", "BBB"],
+            "section": ["risk_factors", "mdna", "full_text"],
+            "report_date": ["2025-12-31"] * 3,
+            "heading": ["Risks", None, None],
+            "text": [
+                "header\nTariffs raise our costs.",
+                "header\nRevenue grew.",
+                "header\nTariffs.",
+            ],
+        }
+    )
+    vectors = normalize(np.array([[1, 0, 0], [0.9, 0.1, 0], [0.8, 0.2, 0]], dtype=np.float32))
+    return ChunkIndex(metadata, vectors)
+
+
+def search(index, log=None, **kwargs):
+    return search_filings(index, FakeEmbedder(), log or SourceLog(), **kwargs)
+
+
+def test_search_returns_numbered_passages_without_header(index):
+    out = search(index, query="tariffs", tickers=["aaa"], k=2)
+    assert [r["source_id"] for r in out["results"]] == ["S1", "S2"]
+    assert out["results"][0]["text"] == "Tariffs raise our costs."
+    assert {r["company"] for r in out["results"]} == {"AAA"}
+
+
+def test_ids_continue_across_searches(index):
+    log = SourceLog()
+    search(index, log, query="tariffs", tickers=["AAA"], sections=["risk_factors"])
+    second = search(index, log, query="tariffs", tickers=["BBB"])
+    assert second["results"][0]["source_id"] == "S2"
+
+
+def test_section_filter_with_no_match_suggests_retrying(index):
+    out = search(index, query="tariffs", tickers=["BBB"], sections=["risk_factors"])
+    assert out["results"] == []
+    assert "fewer filters" in out["note"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"query": " "}, {"query": "x", "tickers": ["ZZZ"]}, {"query": "x", "sections": ["notes"]}],
+)
+def test_bad_search_input_returns_an_error(index, kwargs):
+    assert "error" in search(index, **kwargs)
+
+
+def test_k_is_capped(index):
+    assert len(search(index, query="tariffs", k=100)["results"]) == 3
+
+
+def test_filing_tool_runs_through_execute_tool(index):
+    tools = {t.name: t for t in filing_tools(index, FakeEmbedder(), ["AAA", "BBB"], SourceLog())}
+    assert execute_tool(tools, "search_filings", {"query": "tariffs"})["results"]

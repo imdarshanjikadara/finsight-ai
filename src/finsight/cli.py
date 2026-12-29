@@ -8,7 +8,8 @@ from datetime import date
 from google import genai
 
 from finsight.agent.agent import SYSTEM_PROMPT, GeminiAgent
-from finsight.agent.tools import financial_tools
+from finsight.agent.sources import SourceLog, check_citations
+from finsight.agent.tools import filing_tools, financial_tools
 from finsight.config import get_settings
 from finsight.data.database import connect, query
 from finsight.data.facts import METRIC_TAGS
@@ -188,15 +189,28 @@ def cmd_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+def _tool_outcome(result: dict) -> str:
+    if "error" in result:
+        return f"ERROR {result['error']}"
+    if "rows" in result:
+        return f"{len(result['rows'])} rows {result.get('source_id', '')}".rstrip()
+    ids = [r["source_id"] for r in result.get("results", [])]
+    return f"{len(ids)} passages {' '.join(ids)}".rstrip()
+
+
 def cmd_agent(args: argparse.Namespace) -> int:
-    """Answer a question with the tool-calling agent, showing each tool call."""
+    """Answer a question with the tool-calling agent, showing each tool call and its sources."""
     settings = get_settings()
+    key = settings.gemini_api_key.get_secret_value()
+    log = SourceLog()
     with connect(settings.database_path, read_only=True) as con:
         tickers = query(con, "SELECT ticker FROM companies ORDER BY ticker")["ticker"].tolist()
+        index = ChunkIndex.load(con, settings.embedding_model)
+        embedder = GeminiEmbedder(key, model=settings.embedding_model, dims=settings.embedding_dims)
         agent = GeminiAgent(
-            genai.Client(api_key=settings.gemini_api_key.get_secret_value()),
+            genai.Client(api_key=key),
             model=args.model or settings.generation_model,
-            tools=financial_tools(con, tickers),
+            tools=financial_tools(con, tickers, log) + filing_tools(index, embedder, tickers, log),
             system_prompt=SYSTEM_PROMPT.format(
                 tickers=", ".join(tickers), today=date.today().isoformat()
             ),
@@ -205,9 +219,27 @@ def cmd_agent(args: argparse.Namespace) -> int:
 
     for i, call in enumerate(result.tool_calls, start=1):
         args_text = ", ".join(f"{k}={v!r}" for k, v in call.args.items())
-        outcome = call.result.get("error") or f"{len(call.result['rows'])} rows"
-        print(f"[tool {i}] {call.name}({args_text}) -> {outcome}")
+        print(f"[tool {i}] {call.name}({args_text}) -> {_tool_outcome(call.result)}")
     print(f"\n{result.answer}")
+
+    valid, invalid = check_citations(result.answer, log)
+    if invalid:
+        print(f"\nWARNING: cited ids that don't exist: {invalid}")
+    elif result.tool_calls and not valid:
+        print("\nWARNING: the answer uses tool data but cites no sources")
+    if valid:
+        print("\nSources:")
+        for source_id in valid:
+            src = log.get(source_id)
+            if source_id.startswith("S"):
+                print(
+                    f"  [{source_id}] {src.ticker} | FY ending {src.report_date} | "
+                    f"{src.section} | {src.heading or '-'}"
+                )
+            else:
+                print(
+                    f"  [{source_id}] SEC XBRL: {src['ticker']} {src['metric']} ({src['period']})"
+                )
 
     cost = (
         result.input_tokens * settings.generation_input_usd_per_m
