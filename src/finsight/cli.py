@@ -4,6 +4,10 @@ import argparse
 import logging
 import textwrap
 
+from google import genai
+
+from finsight.agent.agent import SYSTEM_PROMPT, GeminiAgent
+from finsight.agent.tools import financial_tools
 from finsight.config import get_settings
 from finsight.data.database import connect, query
 from finsight.data.facts import METRIC_TAGS
@@ -33,10 +37,6 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     """Download SEC data for the given tickers into the local database."""
     with SECClient() as client, connect(get_settings().database_path) as con:
         result = run_pipeline(client, con, args.tickers, policy=args.policy)
-
-    print(f"\nLoaded {len(result.loaded)} companies, {sum(result.loaded.values()):,} facts.")
-    for ticker, reason in result.failed.items():
-        print(f"  FAILED {ticker}: {reason}")
     return _report(result, "facts")
 
 
@@ -187,6 +187,36 @@ def cmd_ask(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_agent(args: argparse.Namespace) -> int:
+    """Answer a question with the tool-calling agent, showing each tool call."""
+    settings = get_settings()
+    with connect(settings.database_path, read_only=True) as con:
+        tickers = query(con, "SELECT ticker FROM companies ORDER BY ticker")["ticker"].tolist()
+        agent = GeminiAgent(
+            genai.Client(api_key=settings.gemini_api_key.get_secret_value()),
+            model=args.model or settings.generation_model,
+            tools=financial_tools(con, tickers),
+            system_prompt=SYSTEM_PROMPT.format(tickers=", ".join(tickers)),
+        )
+        result = agent.run(args.question)
+
+    for i, call in enumerate(result.tool_calls, start=1):
+        args_text = ", ".join(f"{k}={v!r}" for k, v in call.args.items())
+        outcome = call.result.get("error") or f"{len(call.result['rows'])} rows"
+        print(f"[tool {i}] {call.name}({args_text}) -> {outcome}")
+    print(f"\n{result.answer}")
+
+    cost = (
+        result.input_tokens * settings.generation_input_usd_per_m
+        + result.output_tokens * settings.generation_output_usd_per_m
+    ) / 1_000_000
+    print(
+        f"\nSteps: {result.steps} | Tokens: {result.input_tokens} in, "
+        f"{result.output_tokens} out (about ${cost:.4f})"
+    )
+    return 0 if result.finished else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="finsight", description="FinSight AI tools")
     parser.add_argument("-v", "--verbose", action="store_true", help="show debug logs")
@@ -242,6 +272,11 @@ def main(argv: list[str] | None = None) -> int:
     ask.add_argument("--mode", choices=["hybrid", "vector", "keyword"], default="hybrid")
     ask.set_defaults(func=cmd_ask)
 
+    agent = commands.add_parser("agent", help="answer a question with the tool-calling agent")
+    agent.add_argument("question")
+    agent.add_argument("--model", help="override GENERATION_MODEL for this run")
+    agent.set_defaults(func=cmd_agent)
+
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -249,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     if not args.verbose:
         logging.getLogger("httpx").setLevel(logging.WARNING)  # hide per-request noise
+        logging.getLogger("google_genai").setLevel(logging.WARNING)  # hide "AFC is enabled"
 
     return args.func(args)
 
