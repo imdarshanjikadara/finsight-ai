@@ -3,6 +3,7 @@
 import argparse
 import logging
 import textwrap
+from datetime import date
 
 from google import genai
 
@@ -196,7 +197,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
             genai.Client(api_key=settings.gemini_api_key.get_secret_value()),
             model=args.model or settings.generation_model,
             tools=financial_tools(con, tickers),
-            system_prompt=SYSTEM_PROMPT.format(tickers=", ".join(tickers)),
+            system_prompt=SYSTEM_PROMPT.format(
+                tickers=", ".join(tickers), today=date.today().isoformat()
+            ),
         )
         result = agent.run(args.question)
 
