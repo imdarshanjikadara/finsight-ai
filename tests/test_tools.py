@@ -223,3 +223,29 @@ def test_calculate_errors_are_results_and_get_no_id():
 def test_calculator_tool_runs_through_execute_tool():
     tools = {t.name: t for t in calculator_tools(SourceLog())}
     assert execute_tool(tools, "calculate", {"expression": "2 + 2"})["result"] == 4.0
+
+
+def test_a_repeated_passage_is_sent_only_once_per_question(index):
+    log = SourceLog()
+    first = search(index, log, query="tariffs", tickers=["BBB"])["results"][0]
+    again = search(index, log, query="tariffs costs", tickers=["BBB"])["results"][0]
+    assert first["text"] == "Tariffs."
+    assert again == {"source_id": first["source_id"], "text": "(already shown above)"}
+    log.start_turn()  # next question: the earlier text is no longer in the prompt
+    assert search(index, log, query="tariffs", tickers=["BBB"])["results"][0] == first
+
+
+def test_year_ending_in_early_january_belongs_to_the_year_before(con):
+    """Johnson & Johnson's fiscal 2022 ended on 2023-01-01, and fiscal 2023 on 2023-12-31."""
+    save_company(con, 1, "Example Corp", "EXM")
+    replace_facts(
+        con,
+        1,
+        [
+            fact("revenue", 1e9, date(2023, 1, 1), start=date(2022, 1, 3)),
+            fact("revenue", 2e9, date(2023, 12, 31), start=date(2023, 1, 2)),
+        ],
+    )
+    rows = get_financials(con, "EXM", "revenue")["rows"]
+    assert [r["fiscal_year"] for r in rows] == [2022, 2023]
+    assert len(get_financials(con, "EXM", "revenue", start_year=2023)["rows"]) == 1

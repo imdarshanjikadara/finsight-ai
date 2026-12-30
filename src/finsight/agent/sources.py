@@ -12,11 +12,19 @@ CITATION = re.compile(r"\[([SFC]\d+(?:\s*,\s*[SFC]\d+)*)\]")
 
 @dataclass
 class SourceLog:
-    """Passages (S1, ...), financial tables (F1, ...) and calculations (C1, ...) of one question."""
+    """Passages (S1, ...), financial tables (F1, ...), calculations (C1, ...) in a conversation.
+
+    Ids are never reused, so [F1] in an old answer still means the same table later on.
+    """
 
     passages: list[SearchResult] = field(default_factory=list)
     tables: list[dict[str, Any]] = field(default_factory=list)
     calculations: list[dict[str, Any]] = field(default_factory=list)
+    shown: set[str] = field(default_factory=set)  # passage ids whose text was sent this turn
+
+    def start_turn(self) -> None:
+        """Forget what was shown: passages from earlier questions are no longer in the prompt."""
+        self.shown.clear()
 
     def add_passage(self, result: SearchResult) -> str:
         """The passage's id. A passage seen before keeps its first id."""

@@ -69,13 +69,14 @@ def get_financials(
     rows = query(
         con,
         """
-        SELECT year(f.period_end) AS fiscal_year,
+        -- 7 days earlier: Johnson & Johnson's fiscal 2022 ended on 2023-01-01
+        SELECT year(f.period_end - INTERVAL 7 DAY) AS fiscal_year,
                strftime(f.period_start, '%Y-%m-%d') AS period_start,  -- NULL for balance sheet
                strftime(f.period_end, '%Y-%m-%d') AS period_end,
                f.value
         FROM facts AS f
         WHERE f.cik = ? AND f.metric = ?
-          AND year(f.period_end) BETWEEN ? AND ?
+          AND year(f.period_end - INTERVAL 7 DAY) BETWEEN ? AND ?
           AND (
                 f.period_type = ?
              -- balance sheet values: for 'annual', only those at a fiscal year end
@@ -115,7 +116,10 @@ def get_financials(
         "unit": "USD per share" if per_share else "USD millions",
         "period": period,
         "rows": values,
-        "note": "fiscal_year = calendar year in which the period ends. Source: SEC XBRL data.",
+        "note": (
+            "fiscal_year = calendar year in which the period ends (an end date in the first "
+            "week of January counts as the year before). Source: SEC XBRL data."
+        ),
     }
     if log is not None and values:  # give the table an id the answer can cite
         result["source_id"] = log.add_table(
@@ -149,19 +153,24 @@ def search_filings(
     )
     if not results:
         return {"results": [], "note": "No passages matched. Try other words or fewer filters."}
-    return {
-        "results": [
+    passages = []
+    for r in results:
+        source_id = log.add_passage(r)
+        if source_id in log.shown:  # don't pay to send the same text twice
+            passages.append({"source_id": source_id, "text": "(already shown above)"})
+            continue
+        log.shown.add(source_id)
+        passages.append(
             {
-                "source_id": log.add_passage(r),
+                "source_id": source_id,
                 "company": r.ticker,
                 "fiscal_year_end": r.report_date,
                 "section": r.section,
                 "heading": r.heading,
                 "text": r.text.partition("\n")[2],  # without the context header line
             }
-            for r in results
-        ]
-    }
+        )
+    return {"results": passages}
 
 
 def financial_tools(

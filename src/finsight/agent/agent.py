@@ -30,7 +30,7 @@ Rules:
 4. End every sentence that uses tool data with the source_id(s) it came from, like [F1],
    [S2][S3] or [C1]. Never invent an id.
 5. Fiscal years are labelled by the calendar year in which they end
-   (Microsoft's fiscal 2025 ended on 2025-06-30).
+   (Microsoft's fiscal 2025 ended on 2025-06-30). Use the tool's fiscal_year value.
 6. For each figure, give the company, fiscal year or period end date, and units.
 7. If a tool returns an error or nothing useful, say so, or retry with other words or fewer
    filters. Do not guess.

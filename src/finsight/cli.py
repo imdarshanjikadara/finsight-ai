@@ -3,11 +3,15 @@
 import argparse
 import logging
 import textwrap
+from contextlib import contextmanager
 from datetime import date
 
 from google import genai
+from langgraph.checkpoint.memory import InMemorySaver
 
-from finsight.agent.agent import SYSTEM_PROMPT, GeminiAgent
+from finsight.agent.agent import SYSTEM_PROMPT, AgentResult, GeminiAgent
+from finsight.agent.chat import ChatSession
+from finsight.agent.fast_path import fast_answer
 from finsight.agent.graph import GraphAgent
 from finsight.agent.sources import SourceLog, check_citations
 from finsight.agent.tools import calculator_tools, filing_tools, financial_tools
@@ -201,17 +205,18 @@ def _tool_outcome(result: dict) -> str:
     return f"{len(ids)} passages {' '.join(ids)}".rstrip()
 
 
-def cmd_agent(args: argparse.Namespace) -> int:
-    """Answer a question with the tool-calling agent, showing each tool call and its sources."""
+@contextmanager
+def _open_agent(args: argparse.Namespace, engine: type, log: SourceLog, *, fast=False, **options):
+    """An agent with all its tools, and the open database connection they need."""
     settings = get_settings()
     key = settings.gemini_api_key.get_secret_value()
-    log = SourceLog()
     with connect(settings.database_path, read_only=True) as con:
         tickers = query(con, "SELECT ticker FROM companies ORDER BY ticker")["ticker"].tolist()
         index = ChunkIndex.load(con, settings.embedding_model)
         embedder = GeminiEmbedder(key, model=settings.embedding_model, dims=settings.embedding_dims)
-        engine = GraphAgent if args.engine == "graph" else GeminiAgent
-        agent = engine(
+        if fast:
+            options["fast_path"] = lambda question: fast_answer(con, log, question)
+        yield engine(
             genai.Client(api_key=key),
             model=args.model or settings.generation_model,
             tools=(
@@ -222,9 +227,13 @@ def cmd_agent(args: argparse.Namespace) -> int:
             system_prompt=SYSTEM_PROMPT.format(
                 tickers=", ".join(tickers), today=date.today().isoformat()
             ),
+            **options,
         )
-        result = agent.run(args.question)
 
+
+def _print_result(result: AgentResult, log: SourceLog) -> None:
+    """Tool calls, the answer, its sources and the cost."""
+    settings = get_settings()
     for i, call in enumerate(result.tool_calls, start=1):
         args_text = ", ".join(f"{k}={v!r}" for k, v in call.args.items())
         print(f"[tool {i}] {call.name}({args_text}) -> {_tool_outcome(call.result)}")
@@ -251,6 +260,9 @@ def cmd_agent(args: argparse.Namespace) -> int:
             else:
                 print(f"  [{source_id}] {src['expression']} = {src['result']}")
 
+    if result.steps == 0:
+        print("\nFast path: no model call, $0")
+        return
     cost = (
         result.input_tokens * settings.generation_input_usd_per_m
         + result.output_tokens * settings.generation_output_usd_per_m
@@ -259,7 +271,41 @@ def cmd_agent(args: argparse.Namespace) -> int:
         f"\nSteps: {result.steps} | Tokens: {result.input_tokens} in, "
         f"{result.output_tokens} out (about ${cost:.4f})"
     )
+
+
+def cmd_agent(args: argparse.Namespace) -> int:
+    """Answer one question with the tool-calling agent, showing each tool call and its sources."""
+    log = SourceLog()
+    with _open_agent(args, GraphAgent if args.engine == "graph" else GeminiAgent, log) as agent:
+        result = agent.run(args.question)
+    _print_result(result, log)
     return 0 if result.finished else 1
+
+
+def cmd_chat(args: argparse.Namespace) -> int:
+    """Ask questions in a conversation: follow-ups can refer to earlier answers."""
+    log = SourceLog()
+    with _open_agent(
+        args, GraphAgent, log, fast=not args.no_fast_path, checkpointer=InMemorySaver()
+    ) as agent:
+        session = ChatSession(agent, log)
+        print("Ask about the companies' SEC filings. /new starts over, /exit quits.")
+        while True:
+            try:
+                question = input("\nyou> ").strip()
+            except (EOFError, KeyboardInterrupt):  # Ctrl+Z or Ctrl+C
+                return 0
+            if question == "/exit":
+                return 0
+            if question == "/new":
+                session.reset()
+                print("New conversation.")
+            elif question:
+                try:
+                    _print_result(session.ask(question), log)
+                except Exception as exc:  # one failed question must not end the conversation
+                    logging.getLogger(__name__).debug("Question failed", exc_info=True)
+                    print(f"That question failed ({type(exc).__name__}: {exc}). Try again.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -325,14 +371,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     agent.set_defaults(func=cmd_agent)
 
+    chat = commands.add_parser("chat", help="ask questions in a conversation with memory")
+    chat.add_argument("--model", help="override GENERATION_MODEL for this run")
+    chat.add_argument(
+        "--no-fast-path", action="store_true", help="send every question to the model"
+    )
+    chat.set_defaults(func=cmd_chat)
+
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
     )
     if not args.verbose:
-        logging.getLogger("httpx").setLevel(logging.WARNING)  # hide per-request noise
-        logging.getLogger("google_genai").setLevel(logging.WARNING)  # hide "AFC is enabled"
+        # Hide per-request noise. The Gemini SDK logs its requests as "httpx2".
+        for name in ("httpx", "httpx2", "google_genai"):
+            logging.getLogger(name).setLevel(logging.WARNING)
 
     return args.func(args)
 

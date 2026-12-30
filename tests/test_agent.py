@@ -72,6 +72,8 @@ def test_tool_call_then_answer(make_agent):
     assert result.tool_calls[0].result == {"got": {"x": 1}}
     assert (result.steps, result.input_tokens, result.output_tokens) == (2, 200, 20)
     # Second request = question, the model's tool call turn, and our tool result.
+    assert [m.role for m in client.sent[1]] == ["user", "model", "user"]
+    assert client.sent[1][0].parts[0].text == "Q"
     last = client.sent[1][-1].parts[0].function_response
     assert (last.name, last.response, last.id) == ("echo", {"got": {"x": 1}}, "id-echo")
 

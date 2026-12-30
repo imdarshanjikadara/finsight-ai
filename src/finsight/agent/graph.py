@@ -1,9 +1,13 @@
 """The same agent as agent.py, built with LangGraph: a graph of nodes that share a state.
 
 START -> model -> (tool calls?) -> tools -> (steps left?) -> model -> ... -> END
+
+With a fast_path function, simple questions are answered before the model is called:
+START -> fast_path -> (answered?) -> END, or on to model
 """
 
 import logging
+from collections.abc import Callable
 from operator import add
 from typing import Annotated, Any, TypedDict
 
@@ -24,11 +28,14 @@ class AgentState(TypedDict):
     Without a reducer, the update REPLACES the old value.
     """
 
-    messages: Annotated[list[dict[str, Any]], add]  # plain dicts, so checkpoints can store them
-    tool_calls: Annotated[list[dict[str, Any]], add]
-    steps: Annotated[int, add]
-    input_tokens: Annotated[int, add]
-    output_tokens: Annotated[int, add]
+    # Memory: grows during the whole conversation. Plain dicts, so checkpoints can store them.
+    messages: Annotated[list[dict[str, Any]], add]
+
+    # About the current question only. run() resets these, so they must replace, not add.
+    tool_calls: list[dict[str, Any]]
+    steps: int
+    input_tokens: int
+    output_tokens: int
     answer: str
 
 
@@ -40,6 +47,30 @@ def requested_calls(state: AgentState) -> list[types.FunctionCall]:
     """The tool calls in the latest message, if any."""
     content = types.Content.model_validate(state["messages"][-1])
     return [part.function_call for part in content.parts or [] if part.function_call]
+
+
+def is_question(message: dict[str, Any]) -> bool:
+    """A user message with text. (Tool results also have the role "user", but no text.)"""
+    return message["role"] == "user" and any("text" in p for p in message.get("parts", []))
+
+
+def is_final_answer(message: dict[str, Any]) -> bool:
+    parts = message.get("parts", [])
+    return (
+        message["role"] == "model"
+        and any("text" in p for p in parts)
+        and not any("function_call" in p for p in parts)
+    )
+
+
+def compact_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Earlier turns as just question + final answer; the current turn in full.
+
+    Tool calls and their results are dropped together: a call without its result is invalid.
+    """
+    start = max(i for i, m in enumerate(messages) if is_question(m))  # the current question
+    earlier = [m for m in messages[:start] if is_question(m) or is_final_answer(m)]
+    return earlier + messages[start:]
 
 
 class GraphAgent:
@@ -55,6 +86,7 @@ class GraphAgent:
         temperature: float = 0.1,
         max_retries: int = 3,
         checkpointer=None,  # saves the state after every step, if given
+        fast_path: Callable[[str], str | None] | None = None,  # question -> answer, or None
     ) -> None:
         self.client = client
         self.model = model
@@ -66,24 +98,39 @@ class GraphAgent:
         builder = StateGraph(AgentState)
         builder.add_node("model", self._call_model)
         builder.add_node("tools", self._run_tools)
-        builder.add_edge(START, "model")
+        self.fast_path = fast_path
+        if fast_path is None:
+            builder.add_edge(START, "model")
+        else:
+            builder.add_node("fast_path", self._try_fast_path)
+            builder.add_edge(START, "fast_path")
+            builder.add_conditional_edges("fast_path", self._after_fast_path, ["model", END])
         builder.add_conditional_edges("model", self._after_model, ["tools", END])
         builder.add_conditional_edges("tools", self._after_tools, ["model", END])
         self.graph = builder.compile(checkpointer=checkpointer)
 
     # --- nodes: take the state, return only what changed ------------------------------------
 
+    def _try_fast_path(self, state: AgentState) -> dict[str, Any]:
+        answer = self.fast_path(state["messages"][-1]["parts"][0]["text"])
+        if answer is None:
+            return {}
+        # Saved like any other answer, so a follow-up question can refer to it.
+        content = types.Content(role="model", parts=[types.Part.from_text(text=answer)])
+        return {"answer": answer, "messages": [to_message(content)]}
+
     def _call_model(self, state: AgentState) -> dict[str, Any]:
-        contents = [types.Content.model_validate(m) for m in state["messages"]]
+        contents = [types.Content.model_validate(m) for m in compact_history(state["messages"])]
         response = generate_with_retry(
             self.client, self.model, contents, self.config, self.max_retries
         )
         tokens_in, tokens_out = token_counts(response)
+        content = response.candidates[0].content or types.Content(role="model", parts=[])
         return {
-            "messages": [to_message(response.candidates[0].content)],
-            "steps": 1,
-            "input_tokens": tokens_in,
-            "output_tokens": tokens_out,
+            "messages": [to_message(content)],
+            "steps": state["steps"] + 1,
+            "input_tokens": state["input_tokens"] + tokens_in,
+            "output_tokens": state["output_tokens"] + tokens_out,
             "answer": "" if response.function_calls else response.text or "",
         }
 
@@ -100,9 +147,12 @@ class GraphAgent:
                 types.Part.from_function_response(name=call.name, response=output, id=call.id)
             )
         message = to_message(types.Content(role="user", parts=parts))
-        return {"messages": [message], "tool_calls": records}
+        return {"messages": [message], "tool_calls": state["tool_calls"] + records}
 
     # --- edges: look at the state, return the name of the next node --------------------------
+
+    def _after_fast_path(self, state: AgentState) -> str:
+        return END if state["answer"] else "model"
 
     def _after_model(self, state: AgentState) -> str:
         return "tools" if requested_calls(state) else END
@@ -113,6 +163,7 @@ class GraphAgent:
     # ----------------------------------------------------------------------------------------
 
     def run(self, question: str, thread_id: str = "default") -> AgentResult:
+        """Answer a question. With a checkpointer, the same thread_id continues a conversation."""
         question_message = types.Content(role="user", parts=[types.Part.from_text(text=question)])
         state = self.graph.invoke(
             {
