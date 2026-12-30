@@ -4,7 +4,8 @@ import argparse
 import logging
 import textwrap
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime
+from pathlib import Path
 
 from google import genai
 from langgraph.checkpoint.memory import InMemorySaver
@@ -15,7 +16,7 @@ from finsight.agent.fast_path import fast_answer
 from finsight.agent.graph import GraphAgent
 from finsight.agent.sources import SourceLog, check_citations
 from finsight.agent.tools import calculator_tools, filing_tools, financial_tools
-from finsight.config import get_settings
+from finsight.config import PROJECT_ROOT, get_settings
 from finsight.data.database import connect, query
 from finsight.data.facts import METRIC_TAGS
 from finsight.data.pipeline import (
@@ -26,6 +27,13 @@ from finsight.data.pipeline import (
 )
 from finsight.data.quality import run_all_checks
 from finsight.data.sec_client import SECClient
+from finsight.evals.runner import (
+    check_gold_facts,
+    load_gold,
+    run_eval,
+    save_record,
+    summarize,
+)
 from finsight.rag.embeddings import GeminiEmbedder
 from finsight.rag.generation import GeminiGenerator, answer_question
 from finsight.rag.indexing import build_chunks, embed_chunks
@@ -308,6 +316,52 @@ def cmd_chat(args: argparse.Namespace) -> int:
                     print(f"That question failed ({type(exc).__name__}: {exc}). Try again.")
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    """Grade the agent on the gold questions."""
+    settings = get_settings()
+    if args.data_only:  # free: compares numbers, no model
+        facts_csv = PROJECT_ROOT / "baseline" / "task1_analysis" / "financial_data.csv"
+        with connect(settings.database_path, read_only=True) as con:
+            problems = check_gold_facts(con, facts_csv)
+        print("\n".join(problems) or "All hand-pulled figures match the database.")
+        return 1 if problems else 0
+
+    gold = load_gold(args.gold)
+    if args.category:
+        gold = [g for g in gold if g.category == args.category]
+    gold = gold[: args.limit]
+
+    out = PROJECT_ROOT / "outputs" / "evals" / f"{datetime.now():%Y%m%d-%H%M%S}.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    logging.getLogger("finsight.agent").setLevel(logging.WARNING)  # one line per question
+
+    log, records = SourceLog(), []
+    with _open_agent(args, GraphAgent if args.engine == "graph" else GeminiAgent, log) as agent:
+        for n, record in enumerate(run_eval(gold, agent.run, log), start=1):
+            records.append(record)
+            save_record(out, record)
+            mark = "ERROR" if record.error else "pass" if record.passed else "FAIL"
+            print(f"{n:>3}/{len(gold)} {mark:<5} {record.id:<10} {record.question}")
+
+    for r in records:
+        if not r.passed:
+            print(f"\n--- {r.id}: {r.question}\nexpected: {r.expected or 'a refusal'}")
+            print(f"tools:    {', '.join(r.tools) or '-'}\nanswer:   {r.error or r.answer}")
+    print(f"\n{summarize(records)}")
+
+    tokens_in = sum(r.input_tokens for r in records)
+    tokens_out = sum(r.output_tokens for r in records)
+    print(f"Tokens: {tokens_in:,} in, {tokens_out:,} out", end="")
+    if args.model is None:  # the prices in Settings are for the default model only
+        cost = (
+            tokens_in * settings.generation_input_usd_per_m
+            + tokens_out * settings.generation_output_usd_per_m
+        ) / 1_000_000
+        print(f" (about ${cost:.3f})", end="")
+    print(f"\nSaved to {out.relative_to(PROJECT_ROOT)}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="finsight", description="FinSight AI tools")
     parser.add_argument("-v", "--verbose", action="store_true", help="show debug logs")
@@ -377,6 +431,17 @@ def main(argv: list[str] | None = None) -> int:
         "--no-fast-path", action="store_true", help="send every question to the model"
     )
     chat.set_defaults(func=cmd_chat)
+
+    evaluate = commands.add_parser("eval", help="grade the agent on the gold questions")
+    evaluate.add_argument("--gold", type=Path, default=PROJECT_ROOT / "evals" / "gold.jsonl")
+    evaluate.add_argument("--category", choices=["lookup", "calculation", "unanswerable"])
+    evaluate.add_argument("--limit", type=int, help="only the first N questions")
+    evaluate.add_argument("--model", help="override GENERATION_MODEL for this run")
+    evaluate.add_argument("--engine", choices=["loop", "graph"], default="loop")
+    evaluate.add_argument(
+        "--data-only", action="store_true", help="check the database only (no model, free)"
+    )
+    evaluate.set_defaults(func=cmd_eval)
 
     args = parser.parse_args(argv)
     logging.basicConfig(

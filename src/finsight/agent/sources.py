@@ -26,6 +26,13 @@ class SourceLog:
         """Forget what was shown: passages from earlier questions are no longer in the prompt."""
         self.shown.clear()
 
+    def clear(self) -> None:
+        """Forget everything and number from 1 again, for an unrelated question."""
+        self.passages.clear()
+        self.tables.clear()
+        self.calculations.clear()
+        self.shown.clear()
+
     def add_passage(self, result: SearchResult) -> str:
         """The passage's id. A passage seen before keeps its first id."""
         for n, seen in enumerate(self.passages, start=1):
