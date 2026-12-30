@@ -8,6 +8,7 @@ from datetime import date
 from google import genai
 
 from finsight.agent.agent import SYSTEM_PROMPT, GeminiAgent
+from finsight.agent.graph import GraphAgent
 from finsight.agent.sources import SourceLog, check_citations
 from finsight.agent.tools import calculator_tools, filing_tools, financial_tools
 from finsight.config import get_settings
@@ -209,7 +210,8 @@ def cmd_agent(args: argparse.Namespace) -> int:
         tickers = query(con, "SELECT ticker FROM companies ORDER BY ticker")["ticker"].tolist()
         index = ChunkIndex.load(con, settings.embedding_model)
         embedder = GeminiEmbedder(key, model=settings.embedding_model, dims=settings.embedding_dims)
-        agent = GeminiAgent(
+        engine = GraphAgent if args.engine == "graph" else GeminiAgent
+        agent = engine(
             genai.Client(api_key=key),
             model=args.model or settings.generation_model,
             tools=(
@@ -318,6 +320,9 @@ def main(argv: list[str] | None = None) -> int:
     agent = commands.add_parser("agent", help="answer a question with the tool-calling agent")
     agent.add_argument("question")
     agent.add_argument("--model", help="override GENERATION_MODEL for this run")
+    agent.add_argument(
+        "--engine", choices=["loop", "graph"], default="loop", help="our own loop or LangGraph"
+    )
     agent.set_defaults(func=cmd_agent)
 
     args = parser.parse_args(argv)

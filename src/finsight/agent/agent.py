@@ -1,13 +1,13 @@
 """A tool-calling agent: the model asks for tools, our code runs them, until it can answer."""
 
 import logging
-import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from google.genai import errors, types
+from google.genai import types
 
 from finsight.agent.tools import Tool, execute_tool
+from finsight.llm import generate_with_retry, token_counts
 
 logger = logging.getLogger(__name__)
 
@@ -55,10 +55,27 @@ class AgentResult:
     finished: bool = True  # False if the step limit stopped it
 
 
+def build_config(
+    tools: list[Tool], system_prompt: str, temperature: float
+) -> types.GenerateContentConfig:
+    """The request settings: rules, temperature and the tool declarations."""
+    declarations = [
+        types.FunctionDeclaration(
+            name=t.name, description=t.description, parameters_json_schema=t.parameters
+        )
+        for t in tools
+    ]
+    return types.GenerateContentConfig(
+        system_instruction=system_prompt,
+        temperature=temperature,
+        tools=[types.Tool(function_declarations=declarations)],
+        # The SDK could run Python functions for us. We run them ourselves instead.
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
+
+
 class GeminiAgent:
     """Runs the tool-calling loop ourselves, so every step is visible and controlled."""
-
-    RETRY_CODES = {429, 500, 503}
 
     def __init__(
         self,
@@ -75,24 +92,7 @@ class GeminiAgent:
         self.tools = {tool.name: tool for tool in tools}
         self.max_steps = max_steps
         self.max_retries = max_retries
-        self.config = types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            temperature=temperature,
-            tools=[
-                types.Tool(
-                    function_declarations=[
-                        types.FunctionDeclaration(
-                            name=t.name,
-                            description=t.description,
-                            parameters_json_schema=t.parameters,
-                        )
-                        for t in tools
-                    ]
-                )
-            ],
-            # The SDK could run Python functions for us. We run them ourselves instead.
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-        )
+        self.config = build_config(tools, system_prompt, temperature)
 
     def run(self, question: str) -> AgentResult:
         result = AgentResult(answer="")
@@ -100,9 +100,13 @@ class GeminiAgent:
             types.Content(role="user", parts=[types.Part.from_text(text=question)])
         ]
         while result.steps < self.max_steps:
-            response = self._generate(contents)
+            response = generate_with_retry(
+                self.client, self.model, contents, self.config, self.max_retries
+            )
             result.steps += 1
-            self._add_usage(result, response)
+            tokens_in, tokens_out = token_counts(response)
+            result.input_tokens += tokens_in
+            result.output_tokens += tokens_out
 
             calls = response.function_calls or []
             if not calls:  # no tool requested: this is the final answer
@@ -127,27 +131,3 @@ class GeminiAgent:
         result.finished = False
         result.answer = f"Stopped after {self.max_steps} steps without a final answer."
         return result
-
-    def _generate(self, contents: list[types.Content]):
-        for attempt in range(self.max_retries + 1):
-            try:
-                return self.client.models.generate_content(
-                    model=self.model, contents=contents, config=self.config
-                )
-            except errors.APIError as exc:
-                if exc.code not in self.RETRY_CODES or attempt == self.max_retries:
-                    raise
-                wait = 5 * 2**attempt
-                logger.warning("Gemini returned %s; retrying in %ss", exc.code, wait)
-                time.sleep(wait)
-        raise AssertionError("unreachable")
-
-    @staticmethod
-    def _add_usage(result: AgentResult, response) -> None:
-        usage = response.usage_metadata
-        if usage is None:
-            return
-        result.input_tokens += usage.prompt_token_count or 0
-        result.output_tokens += (usage.candidates_token_count or 0) + (
-            usage.thoughts_token_count or 0
-        )

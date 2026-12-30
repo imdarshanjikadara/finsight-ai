@@ -1,19 +1,16 @@
 """Answer questions from retrieved chunks, with numbered citations checked in code."""
 
-import logging
 import re
-import time
 from dataclasses import dataclass, field
 from typing import Protocol
 
 from google import genai
-from google.genai import errors, types
+from google.genai import types
 from pydantic import BaseModel, Field
 
+from finsight.llm import generate_with_retry, token_counts
 from finsight.rag.embeddings import Embedder
 from finsight.rag.search import ChunkIndex, Mode, SearchResult
-
-logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """You answer questions about companies using excerpts from their SEC 10-K filings.
 
@@ -135,8 +132,6 @@ def answer_question(
 class GeminiGenerator:
     """Calls Gemini for JSON output, retrying rate limits and temporary server errors."""
 
-    RETRY_CODES = {429, 500, 503}
-
     def __init__(
         self, api_key: str, model: str, temperature: float = 0.1, max_retries: int = 3
     ) -> None:
@@ -152,26 +147,6 @@ class GeminiGenerator:
             response_mime_type="application/json",
             response_schema=schema,
         )
-        for attempt in range(self.max_retries + 1):
-            try:
-                response = self.client.models.generate_content(
-                    model=self.model, contents=prompt, config=config
-                )
-                break
-            except errors.APIError as exc:
-                if exc.code not in self.RETRY_CODES or attempt == self.max_retries:
-                    raise
-                wait = 5 * 2**attempt
-                logger.warning("Gemini returned %s; retrying in %ss", exc.code, wait)
-                time.sleep(wait)
-
-        usage = response.usage_metadata
-        return Generation(
-            text=response.text or "",
-            input_tokens=(usage.prompt_token_count or 0) if usage else 0,
-            output_tokens=(
-                (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
-                if usage
-                else 0
-            ),
-        )
+        response = generate_with_retry(self.client, self.model, prompt, config, self.max_retries)
+        input_tokens, output_tokens = token_counts(response)
+        return Generation(response.text or "", input_tokens, output_tokens)
