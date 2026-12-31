@@ -249,3 +249,15 @@ def test_year_ending_in_early_january_belongs_to_the_year_before(con):
     rows = get_financials(con, "EXM", "revenue")["rows"]
     assert [r["fiscal_year"] for r in rows] == [2022, 2023]
     assert len(get_financials(con, "EXM", "revenue", start_year=2023)["rows"]) == 1
+
+
+def test_result_says_when_older_data_was_left_out(con):
+    save_company(con, 1, "Example Corp", "EXM")
+    facts = [
+        fact("revenue", y * 1e6, date(y, 12, 31), start=date(y, 1, 1)) for y in range(2014, 2026)
+    ]
+    replace_facts(con, 1, facts)
+    out = get_financials(con, "EXM", "revenue")
+    assert [r["fiscal_year"] for r in out["rows"]] == list(range(2016, 2026))
+    assert "Older periods exist" in out["older_data"]
+    assert "older_data" not in get_financials(con, "EXM", "revenue", start_year=2020)

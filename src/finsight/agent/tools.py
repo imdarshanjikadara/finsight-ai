@@ -95,9 +95,11 @@ def get_financials(
             end_year or 2100,
             flow_type,
             period,
-            MAX_ROWS[period],
+            MAX_ROWS[period] + 1,  # one extra row tells us whether older data exists
         ],
     )
+    has_older = len(rows) > MAX_ROWS[period]
+    rows = rows.head(MAX_ROWS[period])
 
     per_share = metric == "eps_diluted"
     values = [
@@ -121,6 +123,10 @@ def get_financials(
             "week of January counts as the year before). Source: SEC XBRL data."
         ),
     }
+    if has_older:  # or the model may claim that this is all the data there is
+        result["older_data"] = (
+            "Older periods exist but are not shown. Set end_year to an earlier year to see them."
+        )
     if log is not None and values:  # give the table an id the answer can cite
         result["source_id"] = log.add_table(
             {"ticker": ticker, "metric": metric, "period": period, "rows": len(values)}

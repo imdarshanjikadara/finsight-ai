@@ -34,6 +34,15 @@ from finsight.evals.runner import (
     save_record,
     summarize,
 )
+from finsight.evals.search_eval import (
+    MODES,
+    compare,
+    evaluate_search,
+    format_results,
+    load_questions,
+    sample_passages,
+    write_questions,
+)
 from finsight.rag.embeddings import GeminiEmbedder
 from finsight.rag.generation import GeminiGenerator, answer_question
 from finsight.rag.indexing import build_chunks, embed_chunks
@@ -362,6 +371,52 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_eval_search(args: argparse.Namespace) -> int:
+    """Write search test questions, show them, or measure search with them."""
+    settings = get_settings()
+    path = args.questions
+    if args.show:
+        for q in load_questions(path)[: args.show]:
+            passage = textwrap.shorten(q.passage, 500, placeholder=" ...")
+            print(f"\n{q.id} [{q.ticker}] {q.question}\n  passage: {passage}")
+        return 0
+    if args.build and path.exists():  # you may have edited it
+        print(f"{path} already exists. Delete it first if you want new questions.")
+        return 1
+
+    key = settings.gemini_api_key.get_secret_value()
+    with connect(settings.database_path, read_only=True) as con:
+        index = ChunkIndex.load(con, settings.embedding_model)
+
+    if args.build:
+        generator = GeminiGenerator(key, model=settings.generation_model)
+        passages = sample_passages(index, args.build, seed=42)
+        with path.open("w", encoding="utf-8", newline="\n") as f:
+            count = 0
+            for count, q in enumerate(write_questions(passages, generator), start=1):
+                f.write(q.model_dump_json() + "\n")
+                print(f"{count:>3} [{q.ticker}] {q.question}")
+        print(f"\nWrote {count} questions from {len(passages)} passages to {path}")
+        return 0
+
+    questions = load_questions(path)
+    embedder = GeminiEmbedder(key, model=settings.embedding_model, dims=settings.embedding_dims)
+    for use_filter in (True, False):
+        results = evaluate_search(questions, index, embedder, use_filter)
+        scope = "only the right company" if use_filter else "all companies"
+        print(f"\n{len(questions)} questions, searching {scope}\n{format_results(results)}")
+        for other in MODES[:2]:
+            hybrid_only, other_only = compare(results["hybrid"], results[other])
+            print(f"found only by hybrid: {hybrid_only}, found only by {other}: {other_only}")
+        missed = [
+            q.id
+            for q, *ranks in zip(questions, *(r.ranks for r in results.values()), strict=True)
+            if not any(ranks)
+        ]
+        print(f"missed by every mode: {', '.join(missed) or 'none'}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="finsight", description="FinSight AI tools")
     parser.add_argument("-v", "--verbose", action="store_true", help="show debug logs")
@@ -442,6 +497,17 @@ def main(argv: list[str] | None = None) -> int:
         "--data-only", action="store_true", help="check the database only (no model, free)"
     )
     evaluate.set_defaults(func=cmd_eval)
+
+    eval_search = commands.add_parser("eval-search", help="measure search on its own")
+    eval_search.add_argument(
+        "--questions", type=Path, default=PROJECT_ROOT / "evals" / "search_questions.jsonl"
+    )
+    action = eval_search.add_mutually_exclusive_group()
+    action.add_argument(
+        "--build", type=int, metavar="N", help="write questions from N passages per company"
+    )
+    action.add_argument("--show", type=int, metavar="N", help="show the first N questions")
+    eval_search.set_defaults(func=cmd_eval_search)
 
     args = parser.parse_args(argv)
     logging.basicConfig(
